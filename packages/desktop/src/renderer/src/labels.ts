@@ -100,6 +100,8 @@ export function pullRequestBlockerText(eligibility: Pick<PullRequestEligibility,
 }
 
 const REASON_TEXT: Record<string, string> = localized(() => ({
+  'agent-configuration-invalid': t('AgentConfiguration.invalidReference'),
+  'agent-configuration-too-large': t('AgentConfiguration.tooLarge'),
   'avatar-image-invalid': t('AgentAvatar.invalidImage'),
   'dsh-cli-missing': t('Readiness.missing'),
   'dsh-standalone-cli-required': t('environmentText.standaloneCliRequired'),

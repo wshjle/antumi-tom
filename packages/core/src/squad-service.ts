@@ -22,6 +22,24 @@ export function squadReadOnlyReason(issue: SquadReadOnlyIssue): string {
     : `只读成员「${issue.memberName}」使用的 ${label} 不支持只读模式，请在团队设置中更换为支持只读的外部智能体，或将该成员切换为开发测试`
 }
 
+function resolveMemberProfile(member: Squad['members'][number], profileFor: ((id: string) => AgentProfile) | null): Squad['members'][number] {
+  if (!member.profileId) return member
+  if (!profileFor) throw new Rejection('profile-unavailable')
+  const profile = profileFor(member.profileId)
+  if (member.capability === 'develop' && profile.capability !== 'develop') throw new Rejection('agent-call-forbidden', '只读智能体不能作为开发成员')
+  return { ...member, profile, agent: profile.agent, model: profile.model, effort: profile.effort, modelProvider: profile.modelProvider }
+}
+
+function assertReadOnlySupported(squad: Pick<Squad, 'members' | 'leaderId'>): void {
+  const issue = squadReadOnlyIssues(squad)[0]
+  if (issue) throw new Rejection('squad-read-only-unsupported', squadReadOnlyReason(issue))
+}
+
+export function validateSquadFields(fields: SquadFields, profileFor: ((id: string) => AgentProfile) | null): void {
+  const squad = SquadFields.parse(fields)
+  assertReadOnlySupported({ ...squad, members: squad.members.map((member) => resolveMemberProfile(member, profileFor)) })
+}
+
 type SquadRunPolicy = {
   snapshot(taskId: string): Squad | null
   brief(taskId: string): string
@@ -41,13 +59,7 @@ export class SquadService {
   private profileFor: ((id: string) => AgentProfile) | null = null
   setProfiles(resolve: (id: string) => AgentProfile): void { this.profileFor = resolve }
   resolve(squad: Squad): Squad {
-    return { ...squad, members: squad.members.map((member) => {
-      if (!member.profileId) return member
-      if (!this.profileFor) throw new Rejection('profile-unavailable')
-      const profile = this.profileFor(member.profileId)
-      if (member.capability === 'develop' && profile.capability !== 'develop') throw new Rejection('agent-call-forbidden', '只读智能体不能作为开发成员')
-      return { ...member, profile, agent: profile.agent, model: profile.model, effort: profile.effort, modelProvider: profile.modelProvider }
-    }) }
+    return { ...squad, members: squad.members.map((member) => resolveMemberProfile(member, this.profileFor)) }
   }
   private readonly runPolicies: SquadRunPolicy[] = []
   registerRunPolicy(policy: SquadRunPolicy): void { this.runPolicies.push(policy) }
@@ -65,10 +77,6 @@ export class SquadService {
     this.events.avatar?.(saved)
     return saved
   }
-  private assertReadOnlySupported(squad: Pick<Squad, 'members' | 'leaderId'>): void {
-    const issue = squadReadOnlyIssues(squad)[0]
-    if (issue) throw new Rejection('squad-read-only-unsupported', squadReadOnlyReason(issue))
-  }
   private assertUnattendedSupported(squad: Squad): void {
     const member = squad.members.find((each) => !agentDescriptor(each.agent).capabilities.unattended)
     if (member) throw new Rejection('squad-unattended-unsupported', `团队成员「${member.name}」使用的 ${agentDescriptor(member.agent).label} 不支持无人值守运行`)
@@ -78,18 +86,14 @@ export class SquadService {
     if (squad.archivedAt !== null) throw new Rejection('squad-archived')
     this.assertUnattendedSupported(squad)
   }
-  private validateFields(fields: SquadFields): void {
-    const squad = this.resolve({ ...SquadFields.parse(fields), id: '', archivedAt: null, createdAt: 0, updatedAt: 0 })
-    this.assertReadOnlySupported(squad)
-  }
   create(fields: SquadFields): Squad {
-    this.validateFields(fields)
+    validateSquadFields(fields, this.profileFor)
     const squad = this.store.create(fields)
     this.events.squad(squad)
     return squad
   }
   update(id: string, fields: SquadFields): Squad {
-    this.validateFields(fields)
+    validateSquadFields(fields, this.profileFor)
     const squad = this.store.update(id, fields)
     this.events.squad(squad)
     return squad
@@ -187,7 +191,7 @@ export class SquadService {
       if (this.busy(task.id)) throw new Rejection('squad-busy')
       const squad = this.snapshot(task.id) ?? this.resolve(this.store.get(squadId ?? task.squadId ?? ''))
       if (squad.archivedAt !== null) throw new Rejection('squad-archived')
-      this.assertReadOnlySupported(squad)
+      assertReadOnlySupported(squad)
       if (unattended) this.assertUnattendedSupported(squad)
       for (const policy of this.runPolicies) await policy.beforeStart(task.id)
       const mode = unattended ?? options.permissionMode ?? 'ask'
@@ -279,7 +283,7 @@ export class SquadService {
       if (task.sourceInvestigationOnly) throw new Rejection('missing-repo', '请在原分析会话确认要改的项目后启动')
       const squad = this.snapshot(task.id) ?? this.resolve(this.store.get(squadId ?? task.squadId ?? ''))
       if (squad.archivedAt !== null) throw new Rejection('squad-archived')
-      this.assertReadOnlySupported(squad)
+      assertReadOnlySupported(squad)
       const mode = options.permissionMode ?? 'ask'
       if (!squadModes(squad, allowBypass).includes(mode)) throw new Rejection('chat-option-invalid', '团队开发成员不共同支持此权限模式')
       const leader = squad.members.find((member) => member.id === squad.leaderId)!
@@ -475,7 +479,7 @@ export class SquadService {
     const task = this.tasks.get(taskId)
     if (task.status === 'abandoned' || task.status === 'pending') throw new Rejection('not-running')
     const leader = latest.squad.members.find((member) => member.id === latest.squad.leaderId)
-    if (leader) this.assertReadOnlySupported({ members: [leader], leaderId: leader.id })
+    if (leader) assertReadOnlySupported({ members: [leader], leaderId: leader.id })
     if (this.tasks.isLaunching(taskId)) throw new Rejection('run-in-progress')
     const run = this.reconcileOpening(latest)
     if (!run.openingPending) {

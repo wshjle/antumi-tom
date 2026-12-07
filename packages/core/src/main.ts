@@ -12,7 +12,7 @@ import { SourceQuestionLoop } from './source-question-loop'
 import { SourceQuestionStore } from './source-question-store'
 import { git as readGit, gitOrNull } from './git-changes'
 import { linksFor } from './pull-request-readers'
-import type { Conversation, WorkFailureNotice } from '@antumi/protocol'
+import type { AgentProfile, AgentProfileAvatar, Conversation, Squad, SquadAvatarSetting, WorkFailureNotice } from '@antumi/protocol'
 import { SquadCallService } from './squad-call-service'
 import { SquadCallStore } from './squad-call-store'
 import { DelegationDeliveryService } from './delegation-delivery-service'
@@ -28,6 +28,7 @@ import { channelReportInstruction, reportInstruction } from './source-report-pro
 import { ChannelTaskReports } from './channel-task-reports'
 import { ChannelTaskCards, reworkMessage } from './channel-task-cards'
 import { AgentProfileStore } from './agent-profile-store'
+import { AgentConfigurationService } from './agent-configuration-service'
 import { AgentProfileService, readyAgents } from './agent-profile-service'
 import { AgentMemoryStore } from './agent-memory-store'
 import { AgentMemoryService } from './agent-memory-service'
@@ -709,16 +710,22 @@ function notifyWorkFailure(notice: WorkFailureNotice): void {
   mobile.pushWorkFailure(notice)
 }
 
+const configurationEvents = {
+  squad: (squad: Squad) => server?.broadcast('squads.changed', { squad }),
+  squadAvatar: (entry: SquadAvatarSetting) => server?.broadcast('squads.avatarChanged', entry),
+  profile: (profile: AgentProfile) => server?.broadcast('agentProfiles.changed', { profile }),
+  profileAvatar: (entry: AgentProfileAvatar) => server?.broadcast('agentProfiles.avatarChanged', entry)
+}
 const squads = new SquadService(new SquadStore(paths.database), service, conversations, {
-  squad: (squad) => server?.broadcast('squads.changed', { squad }),
-  avatar: (entry) => server?.broadcast('squads.avatarChanged', entry),
+  squad: configurationEvents.squad,
+  avatar: configurationEvents.squadAvatar,
   run: (run) => { server?.broadcast('squads.runChanged', { run }); squadCalls?.tick() },
   workFailed: notifyWorkFailure
 }, (id) => terminals.stopForConversation(id))
 conversations.setSquadAutomation(squads)
 const profiles = new AgentProfileService(new AgentProfileStore(paths.database), conversations, {
-  profile: (profile) => server?.broadcast('agentProfiles.changed', { profile }),
-  avatar: (entry) => server?.broadcast('agentProfiles.avatarChanged', entry),
+  profile: configurationEvents.profile,
+  avatar: configurationEvents.profileAvatar,
   call: (call) => {
     server?.broadcast('agentCalls.changed', { call })
     conversations.refreshDelegation(call.parentId, call.endedAt)
@@ -752,6 +759,7 @@ service.setSquads(squads)
 conversations.setSquadGuard((conversation, byUser) => { squads.guardMember(conversation); return profiles.guard(conversation, byUser) })
 conversations.setSquadLeader((conversation) => squads.leads(conversation))
 squads.setProfiles((id) => profiles.get(id))
+const agentConfiguration = new AgentConfigurationService(paths.database, profiles, squads, configurationEvents)
 conversations.setProfiles((id) => profiles.saved(id))
 conversations.setCallCleanup((id) => profiles.cancelForParent(id))
 service.setDelegationBusy((id) => profiles.busy(id) || Boolean(squadCalls?.summary(id).open))
@@ -1320,7 +1328,7 @@ server = await startRpcServer({
     sweeper: attachmentSweeper
   }, terminals, worktrees, browser, awake, terminalCommands, limits, runs, turns, chatSettings, environment, schedules, chatCommands, routines, discussions, wire, () => { server?.broadcast('git.changed', {}); profiles.tick() }, squads, todos, plugins, skills, mcpServers, smallModels, projectConfigs, modelProviders, sessionImports, accounts, cliMaintenance, analytics, automation, pets, new ProjectStar(sources), profiles, bookmarks, browserHistory, sourceUpdates,
     // Each client gets the links on hosts it reads (pull-request-readers).
-    { store: pullRequestStore, changed: (taskId, links) => server?.connections.forEach((connection) => connection.notify('pullRequests.changed', { taskId, links: linksFor(connection, links) })), ready: (service) => { pullRequests.current = service } }, browserSites, mobile, channels, squadCalls, writeback, agentProxy, wechat, memories, danmakuCorpus, workbuddy.plugins)
+    { store: pullRequestStore, changed: (taskId, links) => server?.connections.forEach((connection) => connection.notify('pullRequests.changed', { taskId, links: linksFor(connection, links) })), ready: (service) => { pullRequests.current = service } }, browserSites, mobile, channels, squadCalls, writeback, agentProxy, wechat, memories, danmakuCorpus, workbuddy.plugins, agentConfiguration)
 })
 await writeCoreEndpoint({ port: server.port, token, pid: process.pid, protocolVersion: PROTOCOL_VERSION, version: packageJson.version })
 mobile.seed(conversations.list(true, true, true))

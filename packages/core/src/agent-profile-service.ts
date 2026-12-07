@@ -72,6 +72,11 @@ export type GitLock = <T>(dirs: readonly string[], run: () => Promise<T>) => Pro
 const backgroundWork = (items: readonly ChatItem[]) => items.flatMap((item) =>
   item.kind === 'tool' && item.background && item.status === 'running' ? [(item.title || item.name).slice(0, 160)] : [])
 
+export function validateProfileAgent(fields: AgentProfileFields): void {
+  if (!forChannels(fields) && fields.capability !== 'develop' && !agentSupportsReadOnly(fields.agent)) throw new Rejection('agent-read-only-unsupported', `${agentDescriptor(fields.agent).label} 不支持只读模式，请选择其他外部智能体或切换为开发测试`)
+  if (allowsChannels(fields) && !agentDescriptor(fields.agent).capabilities.lockdown) throw new Rejection('agent-no-lockdown', `${agentDescriptor(fields.agent).label} 不能接入聊天平台`)
+}
+
 export class AgentProfileService {
   private chain: Promise<unknown> = Promise.resolve()
   private scheduled = false
@@ -117,9 +122,8 @@ export class AgentProfileService {
       if (target === id) throw new Rejection('profile-self-call', '不能调用自己')
       this.get(target)
     }
-    if (!forChannels(fields) && fields.capability !== 'develop' && !agentSupportsReadOnly(fields.agent)) throw new Rejection('agent-read-only-unsupported', `${agentDescriptor(fields.agent).label} 不支持只读模式，请选择其他外部智能体或切换为开发测试`)
+    validateProfileAgent(fields)
     const channels = allowsChannels(fields)
-    if (channels && !agentDescriptor(fields.agent).capabilities.lockdown) throw new Rejection('agent-no-lockdown', `${agentDescriptor(fields.agent).label} 不能接入聊天平台`)
     if (id && this.onChannel(id) && !channels) throw new Rejection('profile-has-channels', '先移除这个智能体的聊天平台接入')
     const profile = this.store.save(fields.capability === 'develop' ? fields : { ...fields, delegationMode: null }, id)
     this.events.profile(profile)

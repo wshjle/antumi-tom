@@ -1,7 +1,7 @@
 import { SupportActions } from './ContactAuthor'
 import { t, tr } from '../i18n'
 import { useId, useRef, useState, type ReactNode } from 'react'
-import { agentSupportsReadOnly, forChannels, AgentKind, SquadFields, SquadMember, squadReadOnlyIssues, type Squad } from '@antumi/protocol'
+import { agentSupportsReadOnly, forChannels, AgentKind, SquadFields, SquadMember, squadReadOnlyIssues, type AgentConfigurationTarget, type Squad } from '@antumi/protocol'
 import { openConversationDraft, perform, selectSquad, useCore, useSquadsSupported } from '../core-store'
 import { squadCopySeed } from '../configuration-copy'
 import { useInstalledAgents } from '../installed-agents'
@@ -10,6 +10,7 @@ import { defaultAddedMember, defaultSquadMembers, resolveSquadRoster, saveSquad,
 import { timeAgo } from '../conversation-state'
 import { AgentIcon, ChevronRightIcon, CopyIcon, PencilIcon, PlusIcon, SquadIcon } from './icons'
 import { AgentsPageHeader } from './AgentsPageHeader'
+import { ExportAgentConfiguration, ImportAgentConfiguration } from './AgentConfigurationTransfer'
 import { AvatarEditButton, SquadAvatarDialog } from './AvatarDialog'
 import { SquadAvatar } from './SquadAvatar'
 import { usePreferences } from '../preferences'
@@ -157,6 +158,7 @@ function OverviewActions({ squad, onEdit, onCopy }: { squad: Squad; onEdit: () =
       {archived && <span className="squad-tag">{t('ConversationList.archived')}</span>}
       <button type="button" className="button ghost" disabled={busy} onClick={() => void archive()}>{archived ? t('Squads.restoreSquad') : t('Squads.archiveSquad')}</button>
       {!archived && <button type="button" className="button" onClick={onEdit}>{tr('Squads.edit', { value1: <PencilIcon /> })}</button>}
+      <ExportAgentConfiguration kind="squad" id={squad.id} />
       <button type="button" className="button" onClick={onCopy}><CopyIcon />{t('CopyButton.copy')}</button>
     </div>
   )
@@ -397,7 +399,7 @@ function PageHeader({ title, description, back, avatar, actions = null }: { titl
   return <AgentsPageHeader title={title} description={description} back={back ? { label: t('Squads.backToSquadList'), onClick: () => selectSquad(null) } : undefined} avatar={avatar} actions={actions} />
 }
 
-export function SquadsView() {
+export function SquadsView({ onImported }: { onImported: (target: AgentConfigurationTarget) => void }) {
   const selected = useCore((state) => state.selectedSquadId)
   const draft = useCore((state) => state.squadDraft)
   const squads = useCore((state) => state.squads)
@@ -421,7 +423,10 @@ export function SquadsView() {
       ) : (
         <>
           <PageHeader title={t('Squads.developmentSquads')} description={t('Squads.aReadOnlyLeaderCoordinatesMembersBreaksDown')} back={false}
-            actions={<button type="button" className="button primary" onClick={() => selectSquad(null, true)}>{tr('Squads.newSquad_1931', { value1: <PlusIcon /> })}</button>} />
+            actions={<div className="squad-header-actions">
+              <ImportAgentConfiguration onImported={onImported} />
+              <button type="button" className="button primary" onClick={() => selectSquad(null, true)}>{tr('Squads.newSquad_1931', { value1: <PlusIcon /> })}</button>
+            </div>} />
           <SquadList />
         </>
       )}

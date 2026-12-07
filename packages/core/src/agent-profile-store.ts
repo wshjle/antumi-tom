@@ -5,9 +5,9 @@ import { Rejection } from './rejection'
 
 export class AgentProfileStore {
   private readonly db: DatabaseSync
-  constructor(file: string, private readonly now: () => number = Date.now) {
-    this.db = new DatabaseSync(file)
-    this.db.exec('PRAGMA journal_mode = WAL')
+  constructor(file: string | DatabaseSync, private readonly now: () => number = Date.now) {
+    this.db = typeof file === 'string' ? new DatabaseSync(file) : file
+    if (typeof file === 'string') this.db.exec('PRAGMA journal_mode = WAL')
   }
   close(): void { this.db.close() }
   list(): AgentProfile[] {

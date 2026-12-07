@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import { create } from 'zustand'
-import type { AgentProfileFields, AgentProfile } from '@antumi/protocol'
+import type { AgentConfigurationTarget, AgentProfileFields, AgentProfile } from '@antumi/protocol'
 import { agentProfileTemplateSeed, type AgentProfileTemplate } from '../agent-profile-templates'
 import { perform, selectSquad, useCore } from '../core-store'
 import { agentProfileCopySeed } from '../configuration-copy'
@@ -12,6 +12,7 @@ import { timeAgo } from '../conversation-state'
 import { AgentAvatar } from './AgentAvatar'
 import { ArchiveIcon, ChannelPlatformIcon, CopyIcon, PencilIcon, PinIcon, PlusIcon, RevertIcon } from './icons'
 import { AgentsPageHeader } from './AgentsPageHeader'
+import { ExportAgentConfiguration, ImportAgentConfiguration } from './AgentConfigurationTransfer'
 import { SquadsView } from './Squads'
 import { Segmented } from './SettingsControls'
 import { AgentProfileTemplatesDialog } from './AgentProfileTemplates'
@@ -37,11 +38,15 @@ export function editAgentProfile(seed: AgentProfileFields): void {
   useCore.setState({ agentProfilesTab: 'profiles' })
   useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile: null, seed, template: null, copyFrom: null, section: undefined })
 }
+function openImportedConfiguration({ kind, id }: AgentConfigurationTarget) {
+  if (kind === 'squad') selectSquad(id)
+  else openAgentProfile(id)
+}
 export function AgentsView() {
   const supported = useCore((state) => state.rpc?.features.includes('agent-profiles') ?? false)
   const squadsSupported = useCore((state) => state.rpc?.features.includes('squads') ?? false)
   const tab = useCore((state) => state.agentProfilesTab)
-  if (!supported) return <SquadsView />
+  if (!supported) return <SquadsView onImported={openImportedConfiguration} />
   return <section className="agents-hub">
     <nav className="agents-tabs" aria-label={t('AgentProfiles.title')}>
       <div className="agents-tabs-inner">
@@ -49,7 +54,7 @@ export function AgentsView() {
         {squadsSupported && <button type="button" className="button ghost" aria-pressed={tab === 'squads'} onClick={() => useCore.setState({ agentProfilesTab: 'squads' })}>{t('Squads.developmentSquads')}</button>}
       </div>
     </nav>
-    {tab === 'squads' && squadsSupported ? <SquadsView /> : <ProfilesView />}
+    {tab === 'squads' && squadsSupported ? <SquadsView onImported={openImportedConfiguration} /> : <ProfilesView />}
   </section>
 }
 
@@ -97,7 +102,10 @@ function ProfilesView() {
   }
   return <section className="worktrees-page agents-page agent-profiles-page" data-editing={editing || undefined} aria-label={t('AgentProfiles.roles')}>
     <AgentsPageHeader title={editing ? t(profile ? 'AgentProfiles.configure' : 'AgentProfiles.create') : t('AgentProfiles.roles')} description={editing ? null : t('AgentProfiles.roleDescription')} back={editing ? { label: t('AgentProfiles.back'), onClick: leave } : undefined}
-      actions={view === 'list' && <button type="button" className="button primary" onClick={create}><PlusIcon />{t('AgentProfiles.create')}</button>} />
+      actions={view === 'list' && <div className="squad-header-actions">
+        <ImportAgentConfiguration onImported={(target) => { setTab('active'); openImportedConfiguration(target) }} />
+        <button type="button" className="button primary" onClick={create}><PlusIcon />{t('AgentProfiles.create')}</button>
+      </div>} />
     {editing ? <AgentProfileEditor key={editorKey} profile={profile} seed={seed} template={template} copyFrom={copyFrom} initialSection={section} onCancelCopy={leave} onSaved={showSaved} /> : <section className="agent-profiles-section" aria-label={t('AgentProfiles.roles')}>
       <div className="squads-tabs">
         <span id={tabsId} className="visually-hidden">{t('RoutinesSection.show')}</span>
@@ -121,6 +129,7 @@ function ProfilesView() {
               <button type="button" className="tool-button" aria-label={t(pinned.includes(item.id) ? 'AgentProfiles.unpinFromSidebar' : 'AgentProfiles.pinToSidebar')} data-tooltip={t(pinned.includes(item.id) ? 'AgentProfiles.unpinFromSidebar' : 'AgentProfiles.pinToSidebar')} aria-pressed={pinned.includes(item.id)} onClick={() => pinAgent(item.id, !pinned.includes(item.id))}><PinIcon /></button>
             </>}
             <button type="button" className="tool-button" aria-label={t('AgentProfiles.edit')} data-tooltip={t('AgentProfiles.edit')} onClick={() => edit(item)}><PencilIcon /></button>
+            <ExportAgentConfiguration kind="profile" id={item.id} iconOnly />
             <button type="button" className="tool-button" aria-label={t('CopyButton.copy')} data-tooltip={t('CopyButton.copy')} onClick={() => copy(item)}><CopyIcon /></button>
             <button type="button" className="tool-button" aria-label={t(item.archivedAt === null ? 'AgentProfiles.archive' : 'AgentProfiles.restore')} data-tooltip={t(item.archivedAt === null ? 'AgentProfiles.archive' : 'AgentProfiles.restore')} disabled={busy} onClick={() => void archive(item)}>{item.archivedAt === null ? <ArchiveIcon /> : <RevertIcon />}</button>
           </footer>
