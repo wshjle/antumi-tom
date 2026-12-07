@@ -68,4 +68,60 @@ describe('status bar usage visibility', () => {
     expect(render()).toContain('未检测到 Codex 的登录')
     expect(render()).not.toContain('Claude Code')
   })
+
+  it('shows only weekly usage and its reset countdown in minimal mode, and restores full mode', () => {
+    useCore.setState({ usage: { claude: { ...reading('claude'), windows: [
+      { kind: 'session', usedPercent: 40, model: null, windowMinutes: 300, resetsAt: null },
+      { kind: 'weekly', usedPercent: 59, model: null, windowMinutes: 10_080, resetsAt: Date.now() + (102 * 60 + 1) * 60_000 },
+      { kind: 'monthly', usedPercent: 25, model: null, windowMinutes: 43_200, resetsAt: null }
+    ] } } })
+    usePreferences.setState({ usageBarMode: 'minimal' })
+    const minimal = render()
+    expect(minimal).toContain('59%')
+    expect(minimal).toContain('4 天 6 小时')
+    expect(minimal).toContain('width:59%')
+    expect(minimal).not.toContain('>5h ')
+    expect(minimal).not.toContain('40%')
+    expect(minimal).not.toContain('本周')
+    expect(minimal).not.toContain('本月')
+    usePreferences.setState({ usageBarMode: 'full' })
+    const full = render()
+    expect(full).toContain('5h')
+    expect(full).toContain('本周')
+    expect(full).toContain('本月')
+  })
+
+  it('applies the remaining percentage preference to the minimal meter and number', () => {
+    useCore.setState({ usage: { claude: { ...reading('claude'), windows: [
+      { kind: 'weekly', usedPercent: 59, model: null, windowMinutes: 10_080, resetsAt: null }
+    ] } } })
+    usePreferences.setState({ usageBarMode: 'minimal', usageDisplay: 'remaining' })
+    expect(render()).toContain('剩 41%')
+    expect(render()).toContain('width:41%')
+  })
+
+  it('keeps the Agent details entry without substituting another window when no weekly reading exists', () => {
+    useCore.setState({ usage: { claude: { ...reading('claude'), windows: [
+      { kind: 'session', usedPercent: 40, model: null, windowMinutes: 300, resetsAt: null },
+      { kind: 'monthly', usedPercent: 25, model: null, windowMinutes: 43_200, resetsAt: null }
+    ] } } })
+    usePreferences.setState({ usageBarMode: 'minimal' })
+    const minimal = render()
+    expect(minimal).toContain('aria-label="Claude Code"')
+    expect(minimal).toContain('aria-haspopup="dialog"')
+    expect(minimal).not.toContain('usage-meter')
+    expect(minimal).not.toContain('40%')
+    expect(minimal).not.toContain('25%')
+  })
+
+  it('prefers the overall weekly window and uses a model-specific one only when necessary', () => {
+    const overall = { kind: 'weekly', usedPercent: 59, model: null, windowMinutes: 10_080, resetsAt: null } as const
+    const model = { kind: 'weekly', usedPercent: 78, model: 'Opus', windowMinutes: 10_080, resetsAt: null } as const
+    useCore.setState({ usage: { claude: { ...reading('claude'), windows: [model, overall] } } })
+    usePreferences.setState({ usageBarMode: 'minimal' })
+    expect(render()).toContain('59%')
+    expect(render()).not.toContain('78%')
+    useCore.setState({ usage: { claude: { ...reading('claude'), windows: [model] } } })
+    expect(render()).toContain('78%')
+  })
 })

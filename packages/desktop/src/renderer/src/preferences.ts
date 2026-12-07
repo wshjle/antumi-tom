@@ -102,6 +102,7 @@ const Preferences = z.object({
   // the notch that also shows the agents at work (components/RequestPopup.tsx); or nowhere.
   island: IslandPreference.catch(() => defaultIsland),
   usageDisplay: z.enum(['used', 'remaining']).catch('used'),
+  usageBarMode: z.enum(['full', 'minimal']).catch('full'),
   // On, the usage card says how to spend each agent's quota against its clock, pickers mark the
   // agent best used now, and notifications tell of quota about to go unused or running out early.
   quotaAdvice: z.boolean().catch(true),

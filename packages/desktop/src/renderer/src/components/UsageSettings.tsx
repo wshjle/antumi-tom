@@ -36,6 +36,7 @@ export function UsageSettings() {
   const refresh = async () => { setRefreshing(true); try { await refreshUsage() } finally { setRefreshing(false) } }
   const agents = AGENT_KINDS.filter((agent) => usage?.[agent] !== undefined)
   const display = usePreferences((s) => s.usageDisplay)
+  const mode = usePreferences((s) => s.usageBarMode)
   const advice = usePreferences((s) => s.quotaAdvice)
   const announcements = useCore((s) => s.chatSettings?.resetAnnouncements)
   return (
@@ -46,6 +47,21 @@ export function UsageSettings() {
         description={t('SettingsPage.subscriptionQuotaWindowsForEachAgentSuchAs')}
         control={(labelId) => (
           <Toggle labelId={labelId} checked={showUsage} onChange={(next) => setPreference('showUsage', next)} />
+        )}
+      />
+      <SettingsRow
+        label={t('SettingsPage.usageBarMode')}
+        description={t('SettingsPage.usageBarModeHint')}
+        control={(labelId) => (
+          <Segmented
+            labelId={labelId}
+            value={mode}
+            onChange={(next) => setPreference('usageBarMode', next)}
+            options={[
+              { value: 'full', label: t('SettingsPage.usageBarModeFull') },
+              { value: 'minimal', label: t('SettingsPage.usageBarModeMinimal') }
+            ]}
+          />
         )}
       />
       <SettingsRow

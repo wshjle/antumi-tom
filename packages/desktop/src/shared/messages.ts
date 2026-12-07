@@ -8421,6 +8421,22 @@ export const MESSAGES = {
     "zh": "百分比显示",
     "en": "Percentage display"
   },
+  "SettingsPage.usageBarMode": {
+    "zh": "状态栏用量样式",
+    "en": "Status bar usage style"
+  },
+  "SettingsPage.usageBarModeHint": {
+    "zh": "极简模式只显示每周用量和重置倒计时，完整数据仍可在用量卡片中查看。",
+    "en": "Minimal shows only weekly usage and its reset countdown. Full details remain available in the usage card."
+  },
+  "SettingsPage.usageBarModeFull": {
+    "zh": "完整",
+    "en": "Full"
+  },
+  "SettingsPage.usageBarModeMinimal": {
+    "zh": "极简",
+    "en": "Minimal"
+  },
   "SettingsPage.changesTheDisplayedNumberOnlyLowQuotaWarning": {
     "zh": "只改显示的数字，不影响快用完时的颜色提醒。",
     "en": "Changes the displayed number only; low-quota warning colors stay the same."

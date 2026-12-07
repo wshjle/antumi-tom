@@ -413,6 +413,7 @@ function inlineWindows(windows: readonly UsageWindow[]): UsageWindow[] {
 
 function UsageSegment({ usage, now }: { usage: AgentUsage; now: number }) {
   const display = usePreferences((s) => s.usageDisplay)
+  const mode = usePreferences((s) => s.usageBarMode)
   const adviceOn = usePreferences((s) => s.quotaAdvice)
   const allUsage = useCore((s) => s.usage)
   const installed = useInstalledAgents()
@@ -426,7 +427,9 @@ function UsageSegment({ usage, now }: { usage: AgentUsage; now: number }) {
   const alternative = advice.length > 0 ? alternativeAgent(usage.agent, usages, installed, now) : null
   // Worth a mark on the status bar: quota about to go unused, or running out early.
   const nudge = advice.find((item) => item.kind === 'use-more' || item.kind === 'slow-down')
-  const windows = inlineWindows(usage.windows)
+  const weekly = usage.windows.find((window) => window.kind === 'weekly' && window.model === null)
+    ?? tightestWindow(usage.windows.filter((window) => window.kind === 'weekly'))
+  const windows = mode === 'minimal' ? weekly ? [weekly] : [] : inlineWindows(usage.windows)
   // The meter follows the numbers beside it, so a model's cap moves it once it is shown.
   const tightest = tightestWindow(windows)
   const cardId = useId()
@@ -531,7 +534,7 @@ function UsageSegment({ usage, now }: { usage: AgentUsage; now: number }) {
         <span className="usage-agent" role="img" aria-label={usageLabel(usage.agent)}>
           <AgentIcon agent={usage.agent} />
         </span>
-        {accountLabel && <span className="usage-account">{accountLabel}</span>}
+        {mode === 'full' && accountLabel && <span className="usage-account">{accountLabel}</span>}
         {tightest && (
           <span className="usage-meter" data-level={usageLevel(tightest.usedPercent)} aria-hidden="true">
             <span style={{ width: `${shownPercent(tightest, display)}%` }} />
@@ -540,14 +543,20 @@ function UsageSegment({ usage, now }: { usage: AgentUsage; now: number }) {
         {windows.map((window, index) => (
           <span key={`${window.kind}-${window.model}`} className="usage-window" data-level={usageLevel(window.usedPercent)}>
             {index > 0 && <span className="usage-separator">·</span>}
-            {windowLabel(window)} {percentText(window, display)}
+            {mode === 'full' && <>{windowLabel(window)} </>}
+            {percentText(window, display)}
+            {mode === 'minimal' && window.resetsAt !== null && (
+              <span className="usage-minimal-reset" title={resetText(window, now)}>
+                {window.resetsAt <= now ? t('UsageBar.resettingSoon') : formatDuration(window.resetsAt - now)}
+              </span>
+            )}
           </span>
         ))}
-        {usage.resetCredits && usage.resetCredits.available > 0 && (
+        {mode === 'full' && usage.resetCredits && usage.resetCredits.available > 0 && (
           <span className="usage-credits" data-soon={expiresSoon(usage.resetCredits.credits[0]?.expiresAt ?? null, now) || undefined}>{tr('UsageBar.resetCards_2190', { value1: usage.resetCredits.available })}</span>
         )}
-        {usage.globalResets?.upcoming && <span className="usage-global-soon">{t('UsageBar.resettingSoon')}</span>}
-        {nudge && <span className="usage-advice-dot" data-kind={nudge.kind} role="img" aria-label={t('UsageBar.quotaAdviceAvailable')} />}
+        {mode === 'full' && usage.globalResets?.upcoming && <span className="usage-global-soon">{t('UsageBar.resettingSoon')}</span>}
+        {mode === 'full' && nudge && <span className="usage-advice-dot" data-kind={nudge.kind} role="img" aria-label={t('UsageBar.quotaAdviceAvailable')} />}
         {usage.status === 'error' && (
           <span className="usage-stale" role="img" aria-label={errorText(usage)}>
             ⚠

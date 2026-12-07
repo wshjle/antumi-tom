@@ -4209,6 +4209,11 @@ div.inspector-empty > p { margin: 0 0 8px; }
   opacity: 0.55;
 }
 
+.usage-minimal-reset {
+  margin-left: 4px;
+  white-space: nowrap;
+}
+
 .usage-stale {
   color: var(--warning);
 }

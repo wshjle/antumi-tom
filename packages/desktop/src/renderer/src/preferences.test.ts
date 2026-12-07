@@ -38,6 +38,14 @@ it('remembers the release already introduced after restarting', async () => {
   expect(usePreferences.getState().releaseNotesVersion).toBe('0.22.0-beta.3')
 })
 
+it('remembers the status bar usage mode after restarting', async () => {
+  const { setPreference } = await import('./preferences')
+  setPreference('usageBarMode', 'minimal')
+  vi.resetModules()
+  const { usePreferences } = await import('./preferences')
+  expect(usePreferences.getState().usageBarMode).toBe('minimal')
+})
+
 it('remembers ignored Agent releases by backend after restarting', async () => {
   const ignored = { local: { codex: '0.173.0' }, 'ssh:dev@box': { pi: '1.7.0' } }
   const { setPreference } = await import('./preferences')
