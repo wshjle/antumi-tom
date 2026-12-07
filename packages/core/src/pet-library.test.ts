@@ -102,7 +102,7 @@ describe('downloadable pet packages', () => {
       const { catalog, bundled: included } = await bundled.list(true)
       expect(included).toEqual(['sumi'])
       const sumi = catalog.find((pet) => pet.id === 'sumi')
-      expect(sumi?.version).toBe('1.8.0')
+      expect(sumi?.version).toBe('1.8.1')
       expect(catalog.map((pet) => pet.id)).toContain('moss')
       fetch.mockResolvedValueOnce(new Response(JSON.stringify({ format: 1, pets: [entry, { ...sumi, version: '9.0.0' }] })))
       expect((await bundled.list(true)).catalog).toEqual([sumi, ...PetCatalog.parse({ format: 1, pets: [entry] }).pets])
