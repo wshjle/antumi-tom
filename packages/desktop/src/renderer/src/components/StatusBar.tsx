@@ -324,25 +324,20 @@ function AwakeButton() {
     status.workingAgents > 0 && t('StatusBar.agentsWorking', { value1: status.workingAgents }),
     (status.scheduledRuns ?? 0) > 0 && t('StatusBar.schedulesPending', { value1: status.scheduledRuns })
   ].filter(Boolean).join('，')
-  // Lit while there is work the computer should stay up for, even with keeping awake off; the dot
-  // says whether it actually is.
-  const busy = status.active || status.workingAgents + (status.scheduledRuns ?? 0) > 0
   const detail = status.problem ?? (status.active ? t('StatusBar.keepingAwake', { value1: reasons ? ` · ${reasons}` : '' }) : t('StatusBar.keepAwake', { value1: AWAKE_LABEL[status.mode] }))
   return (
     <span className="menu-anchor statusbar-awake-anchor">
       <button
         type="button"
-        className="tool-button statusbar-awake"
+        className="tool-button statusbar-icon-button"
         aria-label={detail}
         aria-haspopup="dialog"
         aria-expanded={open}
-        data-active={busy}
         data-tooltip={detail}
         data-tooltip-side="top-end"
         onClick={() => setOpen((value) => !value)}
       >
         <CoffeeIcon />
-        {status.active && <span className="awake-dot" aria-hidden="true" />}
       </button>
       {open && (
         <Popover label={t('SettingsPage.keepComputerAwake')} onClose={() => setOpen(false)}>
@@ -424,17 +419,15 @@ function DanmakuButton() {
     <span className="menu-anchor statusbar-danmaku-anchor">
       <button
         type="button"
-        className="tool-button statusbar-awake"
+        className="tool-button statusbar-icon-button"
         aria-label={tooltip}
         aria-haspopup="dialog"
         aria-expanded={open}
-        data-active={danmaku.enabled && !danmaku.paused}
         data-tooltip={tooltip}
         data-tooltip-side="top-end"
         onClick={() => setOpen((value) => !value)}
       >
         <DanmakuIcon />
-        {danmaku.enabled && !danmaku.paused && <span className="awake-dot" aria-hidden="true" />}
       </button>
       {open && (
         <Popover label={t('Danmaku.title')} onClose={() => setOpen(false)}>
@@ -491,9 +484,11 @@ export function StatusBar({ panelsInTitleBar }: { panelsInTitleBar: boolean }) {
       <ScheduleButton />
       <WorktreeButton />
       {!panelsInTitleBar && <UtilityPanelButtons side="top-end" />}
-      <DanmakuButton />
-      <AwakeButton />
-      <FeedbackButton />
+      <div className="statusbar-actions">
+        <DanmakuButton />
+        <AwakeButton />
+        <FeedbackButton />
+      </div>
     </footer>
   )
 }
