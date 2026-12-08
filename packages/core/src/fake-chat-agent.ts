@@ -1,7 +1,7 @@
 import type { DaemonEvent, DaemonMethod, DaemonParams, DaemonResult } from '@antumi/protocol/node'
 import type { SessionHost } from './daemon-client'
 
-type PipeSession = { output: string; exitCode: number | null; stderr: string; io: 'pty' | 'pipe' }
+type PipeSession = { output: string; exitCode: number | null; stderr: string; io: 'pty' | 'pipe'; owner?: string }
 
 // For tests: a daemon whose pipe sessions answer like Claude Code in stream-json mode (its PTY
 // sessions stay silent). Events go to `deliver`, which a test points at whatever handles them.
@@ -79,20 +79,20 @@ export function fakeChatDaemon() {
     spawn: (params) => {
       ptySpawns.push(params)
       const sessionId = `pty-${ptySpawns.length}`
-      sessions.set(sessionId, { output: '', exitCode: null, stderr: '', io: 'pty' })
+      sessions.set(sessionId, { output: '', exitCode: null, stderr: '', io: 'pty', owner: params.env.ANTUMI_OWNER })
       return { sessionId }
     },
     spawnPipe: (params) => {
       spawns.push(params)
       const sessionId = `pipe-${spawns.length}`
-      sessions.set(sessionId, { output: '', exitCode: null, stderr: '', io: 'pipe' })
+      sessions.set(sessionId, { output: '', exitCode: null, stderr: '', io: 'pipe', owner: params.env.ANTUMI_OWNER })
       return { sessionId }
     },
     spawnPipeClean: (params) => {
       spawns.push(params)
       clean.add(spawns.length - 1)
       const sessionId = `pipe-${spawns.length}`
-      sessions.set(sessionId, { output: '', exitCode: null, stderr: '', io: 'pipe' })
+      sessions.set(sessionId, { output: '', exitCode: null, stderr: '', io: 'pipe', owner: params.env.ANTUMI_OWNER })
       return { sessionId }
     },
     write: ({ sessionId, data }) => {
@@ -149,7 +149,13 @@ export function fakeChatDaemon() {
       }
     },
     list: () => ({
-      sessions: [...sessions].map(([sessionId, session]) => ({ sessionId, exited: session.exitCode !== null, exitCode: session.exitCode, io: session.io }))
+      sessions: [...sessions].map(([sessionId, session]) => ({
+        sessionId,
+        exited: session.exitCode !== null,
+        exitCode: session.exitCode,
+        io: session.io,
+        ...(session.owner ? { owner: session.owner } : {})
+      }))
     }),
     release: ({ sessionId }) => {
       released.push(sessionId)

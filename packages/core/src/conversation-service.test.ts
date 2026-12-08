@@ -3292,6 +3292,39 @@ describe('ConversationService', () => {
     expect(service.get(busy.id).sessionId).not.toBeNull()
   })
 
+  it('prepares for an app update by clearing idle chats, orphaned conversation pipes, and closed terminals while preserving active turns and open agent terminals', async () => {
+    const terminals = new TerminalService(path.join(root, 'antumi.db'), daemon, () => {})
+    try {
+      const idle = await service.create('claude', [])
+      await service.send(idle.id, 'first')
+      await settle()
+      const openCommand = await terminals.run(idle.id, root, 'pnpm dev')
+      const closedTab = await terminals.open(root)
+      await terminals.kill(closedTab.id)
+      const orphanPipe = (await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: root, env: { [PROCESS_OWNER_ENV]: `conversation:${idle.id}` } })).sessionId
+
+      daemon.reply = () => {}
+      const busy = await service.create('claude', [])
+      await service.send(busy.id, 'still going')
+      await settle()
+
+      await withLimits(async (limits) => {
+        const rpc = chatRpc(limits, undefined, terminals)
+        const result = await rpc['system.prepareForInstall']({}, connection)
+        expect(result).toEqual({ released: 2 })
+      })
+
+      expect(service.get(idle.id).sessionId).toBeNull()
+      expect(daemon.sessions.get(orphanPipe)?.exitCode).not.toBeNull()
+      expect(daemon.sessions.get(closedTab.sessionId)?.exitCode).not.toBeNull()
+      expect(service.get(busy.id).sessionId).not.toBeNull()
+      expect(daemon.sessions.get(busy.sessionId!)?.exitCode).toBeNull()
+      expect(daemon.sessions.get(openCommand.sessionId)?.exitCode).toBeNull()
+    } finally {
+      terminals.close()
+    }
+  })
+
   it('makes way for a handoff from an idle agent but not a working one, which a continue leaves as it is', async () => {
     const idle = await service.create('claude', [])
     expect((await codexOpens(service.handoff(idle.id, 'codex', '', false))).agent).toBe('codex')

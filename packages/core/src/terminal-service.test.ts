@@ -10,11 +10,13 @@ import { commandShell, plainOutput, TerminalService, userShell, webAddressIn } f
 
 type Handlers = { [M in DaemonMethod]: (params: DaemonParams<M>) => DaemonResult<M> }
 
-function fakeDaemon(): SessionHost & { features: string[]; spawns: DaemonParams<'spawn'>[]; killed: string[]; released: string[]; buffers: Map<string, string>; exited: Map<string, number> } {
+function fakeDaemon(): SessionHost & { features: string[]; spawns: DaemonParams<'spawn'>[]; killed: string[]; forceKills: string[]; released: string[]; listed: DaemonResult<'list'>['sessions']; buffers: Map<string, string>; exited: Map<string, number> } {
   const features = ['agent-cli-maintenance', 'clean-pipe', 'unset-env']
   const spawns: DaemonParams<'spawn'>[] = []
   const killed: string[] = []
+  const forceKills: string[] = []
   const released: string[] = []
+  const listed: DaemonResult<'list'>['sessions'] = []
   const buffers = new Map<string, string>()
   const exited = new Map<string, number>()
   const handlers: Handlers = {
@@ -28,12 +30,13 @@ function fakeDaemon(): SessionHost & { features: string[]; spawns: DaemonParams<
     },
     write: () => ({ ok: true }),
     resize: () => ({ ok: true }),
-    kill: ({ sessionId }) => {
+    kill: ({ sessionId, force }) => {
       killed.push(sessionId)
+      if (force) forceKills.push(sessionId)
       return { ok: true }
     },
     attach: ({ sessionId }) => ({ sessionId, buffer: buffers.get(sessionId) ?? '', bufferStart: 0, endOffset: 0, exited: exited.has(sessionId), exitCode: exited.get(sessionId) ?? null }),
-    list: () => ({ sessions: [] }),
+    list: () => ({ sessions: listed }),
     spawnPipe: () => ({ sessionId: 'pipe-login' }),
     spawnPipeClean: () => { throw new Error('unused') },
     release: ({ sessionId }) => {
@@ -45,7 +48,7 @@ function fakeDaemon(): SessionHost & { features: string[]; spawns: DaemonParams<
     info: () => ({ version: '0.0.0', pid: process.pid, features }),
     retire: () => ({ retired: false, live: 0 })
   }
-  return { features, spawns, killed, released, buffers, exited, request: async (method, params) => handlers[method](params), onEvent: () => () => {} }
+  return { features, spawns, killed, forceKills, released, listed, buffers, exited, request: async (method, params) => handlers[method](params), onEvent: () => () => {} }
 }
 
 describe('TerminalService', () => {
@@ -336,6 +339,29 @@ describe('TerminalService', () => {
     const run = await service.installCli({ agent: 'cursor', shell: 'bash', command: 'curl https://cursor.com/install -fsS | bash' })
     expect(run).toMatchObject({ exited: true, exitCode: 127 })
     expect(service.list()).toEqual([run])
+  })
+
+  it('force-kills closed and orphaned terminal sessions before an update while leaving open tabs and CLI upgrades untouched', async () => {
+    const open = await service.open(root)
+    const closed = await service.open(root)
+    await service.kill(closed.id)
+    daemon.listed.push(
+      { sessionId: open.sessionId, exited: false, exitCode: null, io: 'pty', owner: `terminal:${open.id}` },
+      { sessionId: closed.sessionId, exited: false, exitCode: null, io: 'pty', owner: `terminal:${closed.id}` },
+      { sessionId: 'orphan-pty', exited: false, exitCode: null, io: 'pty' },
+      { sessionId: 'cli-upgrade', exited: false, exitCode: null, io: 'pty', agent: 'codex', upgradeId: '00000000-0000-4000-8000-000000000001' }
+    )
+    const done = vi.fn()
+    const finishing = service.finishClosing().then(done)
+    await expect.poll(() => [...daemon.forceKills].sort()).toEqual([closed.sessionId, 'orphan-pty'].sort())
+    expect(done).not.toHaveBeenCalled()
+    expect(daemon.killed).not.toContain(open.sessionId)
+    expect(daemon.killed).not.toContain('cli-upgrade')
+
+    daemon.exited.set(closed.sessionId, 137)
+    daemon.exited.set('orphan-pty', 137)
+    await finishing
+    expect(service.list().map((terminal) => terminal.id)).toEqual([open.id])
   })
 
   it('reads output as plain text, a redrawn line as it last stood', () => {

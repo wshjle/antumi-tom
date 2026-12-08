@@ -345,8 +345,9 @@ function loadRenderer(win: BrowserWindow, hash?: string): void {
   }
 }
 
-// Brings the main window up, on a page the renderer is told of when there is one.
-function revealMainWindow(target?: unknown): void {
+let reopenInstalling: Promise<boolean> | null = null
+
+function openMainWindow(target?: unknown): void {
   if (appQuitting) return
   if (!mainWindow || mainWindow.isDestroyed()) createWindow()
   const win = mainWindow
@@ -358,6 +359,30 @@ function revealMainWindow(target?: unknown): void {
     if (win.webContents.isLoading()) win.webContents.once('did-finish-load', () => win.webContents.send('antumi:notification-click', target))
     else win.webContents.send('antumi:notification-click', target)
   }
+}
+
+function canAutoInstallOnReopen(): boolean {
+  if (appQuitting || !updater?.canInstallPendingAutomatically()) return false
+  if (panelWindows.kinds().length > 0 || browserHost?.hasOpenTabs()) return false
+  if (!mainWindow || mainWindow.isDestroyed()) return true
+  return traySupported && !mainWindow.isVisible() && !mainWindow.isMinimized()
+}
+
+// Brings the main window up, on a page the renderer is told of when there is one; when reopening
+// after the window was closed or hidden to the system tray and a verified update waits with nothing
+// open, applies the update before opening the window.
+function revealMainWindow(target?: unknown, allowInstall = true): void {
+  if (appQuitting) return
+  if (allowInstall && target === undefined && (reopenInstalling || canAutoInstallOnReopen())) {
+    const installing = reopenInstalling ?? (reopenInstalling = updater!.installPendingIfIdle().finally(() => { reopenInstalling = null }))
+    void installing.then((installed) => {
+      if (!installed && !appQuitting) openMainWindow()
+    }, () => {
+      if (!appQuitting) openMainWindow()
+    })
+    return
+  }
+  openMainWindow(target)
 }
 
 const requestPopup = new RequestPopup(() => {
@@ -924,9 +949,13 @@ ipcMain.handle('antumi:desktop-pet-action', (event, action: unknown) => {
   if (!desktopPet.owns(event.sender)) return
   const parsed = DesktopPetAction.safeParse(action)
   if (!parsed.success || appQuitting) return
-  revealMainWindow()
+  if (parsed.data.kind === 'reveal') {
+    revealMainWindow()
+    return
+  }
+  revealMainWindow(undefined, false)
   const win = mainWindow
-  if (!win || parsed.data.kind === 'reveal') return
+  if (!win || appQuitting) return
   const deliver = () => {
     if (!win.isDestroyed()) win.webContents.send('antumi:desktop-pet-action', parsed.data)
   }
@@ -995,6 +1024,7 @@ async function installOnWindows(installer: string): Promise<void> {
     throw error
   }
   child.unref()
+  app.releaseSingleInstanceLock()
   app.quit()
 }
 
@@ -1093,8 +1123,8 @@ void app.whenReady().then(async () => {
     OLD_DAEMON_CHECK_MS
   ).unref()
   app.on('activate', () => {
-    if (!mainWindow) {
-      createWindow()
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      revealMainWindow()
     }
   })
 })

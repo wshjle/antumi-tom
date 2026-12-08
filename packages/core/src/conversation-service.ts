@@ -294,6 +294,8 @@ export class ConversationService {
   private readonly launches = new Map<string, StageRef & { at: number }>()
   private readonly configurationChanges = new Set<string>()
   private readonly preparing = new Set<string>()
+  private reconciling: Promise<void> | null = null
+  private reconciled = false
   // Stage folders no session here accounts for, kept until it is shown no process uses them: by
   // folder, since when it may go (where the platform cannot see who uses one).
   private readonly doubtful = new Map<string, number>()
@@ -2646,6 +2648,41 @@ export class ConversationService {
     return released
   }
 
+  // Lets every idle chat agent, failed launch, or unclaimed conversation process go before the
+  // daemon decides whether an app update may stop the backend. Active turns stay untouched.
+  async prepareForInstall(): Promise<number> {
+    if (this.reconciling) await this.reconciling.catch(() => {})
+    let released = await this.releaseIdle(Infinity)
+    for (const conversation of this.store.list()) {
+      const id = conversation.id
+      if (this.launching.has(id) || this.configurationChanges.has(id)) continue
+      const pending = Boolean(this.store.pendingLaunch(id))
+      const unattached = this.reconciled && conversation.sessionId !== null && !this.chats.owns(conversation.sessionId)
+      if (!pending && !unattached) continue
+      try {
+        await this.stop(id)
+        released++
+      } catch (error) {
+        console.error(`[antumi-core] stopping stale conversation ${id} before install failed`, error)
+      }
+    }
+    const listed = await this.daemon.request('list', {}).catch(() => null)
+    const claimed = new Set(this.store.list().flatMap((conversation) => (conversation.sessionId ? [conversation.sessionId] : [])))
+    for (const info of listed?.sessions ?? []) {
+      const owner = info.owner ? parseProcessOwner(info.owner) : null
+      if (info.exited || info.io !== 'pipe' || owner?.kind !== 'conversation' || claimed.has(info.sessionId) || this.store.pendingLaunch(owner.id) || this.launching.has(owner.id)) continue
+      await this.daemon.request('kill', { sessionId: info.sessionId, force: true }).catch(() => {})
+      const until = Date.now() + KILL_GRACE_MS
+      while (Date.now() < until) {
+        const attached = await this.daemon.request('attach', { sessionId: info.sessionId }).catch(() => null)
+        if (!attached || attached.exited) break
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+      released++
+    }
+    return released
+  }
+
   // The mode the stage runs in, however it got there: a plan approved to carry out with edits
   // accepted leaves the conversation in acceptEdits, not in the plan mode the user picked.
   private rememberMode(conversationId: string, items: readonly ChatItem[]): void {
@@ -3471,6 +3508,15 @@ export class ConversationService {
   // listedAt: when the daemon was asked for its sessions. A stage started since is not in the list,
   // and is no business of this one.
   async reconcile(sessions: readonly SessionInfo[], listedAt = Date.now()): Promise<void> {
+    const run = this.reconcileNow(sessions, listedAt).finally(() => {
+      this.reconciled = true
+      if (this.reconciling === run) this.reconciling = null
+    })
+    this.reconciling = run
+    return run
+  }
+
+  private async reconcileNow(sessions: readonly SessionInfo[], listedAt: number): Promise<void> {
     const known = new Map(sessions.map((session) => [session.sessionId, session]))
     const pending = new Set<string>()
     for (const conversation of this.store.list()) {

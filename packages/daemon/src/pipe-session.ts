@@ -32,9 +32,11 @@ export function startPipe({ command, args, cwd, env, unsetEnv }: DaemonParsedPar
   const group = process.platform !== 'win32'
   const child = spawn(launch.file, launch.args, { cwd, env: launch.env, stdio: 'pipe', detached: group, windowsHide: true })
   let exited = false
+  let drainTimer: ReturnType<typeof setTimeout> | undefined
   const finish = (exitCode: number) => {
     if (!exited) {
       exited = true
+      if (drainTimer) clearTimeout(drainTimer)
       events.exit(exitCode)
     }
   }
@@ -51,11 +53,23 @@ export function startPipe({ command, args, cwd, env, unsetEnv }: DaemonParsedPar
   child.on('error', () => {
     if (child.pid === undefined) finish(-1)
   })
+  // A detached grandchild that inherited stdout or stderr keeps `close` from ever arriving after
+  // `child` itself is gone; give buffered output a moment to drain, then end the pipes here.
+  child.on('exit', (code, signal) => {
+    if (exited) return
+    const exitCode = code ?? signalExitCode(signal)
+    drainTimer = setTimeout(() => {
+      child.stdout.destroy()
+      child.stderr.destroy()
+      finish(exitCode)
+    }, 500)
+    drainTimer.unref()
+  })
   // close rather than exit: stdout may still hold the last lines when the process exits.
   child.on('close', (code, signal) => finish(code ?? signalExitCode(signal)))
 
   return {
-    get pid() { return child.exitCode === null && child.signalCode === null ? child.pid : undefined },
+    get pid() { return !exited && child.exitCode === null && child.signalCode === null ? child.pid : undefined },
     write(data) {
       if (!exited && child.stdin.writable) child.stdin.write(data)
     },

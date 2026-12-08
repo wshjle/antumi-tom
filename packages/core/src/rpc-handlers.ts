@@ -161,7 +161,8 @@ export function createRpcHandlers(
   memories?: AgentMemoryService,
   danmakuCorpus?: DanmakuCorpusStore,
   workbuddyPlugins?: WorkbuddyPlugins,
-  agentConfiguration?: AgentConfigurationService
+  agentConfiguration?: AgentConfigurationService,
+  requestShutdown?: () => void
 ): RpcHandlers {
   const writer = (): SourceWriteback => {
     if (!writeback) throw new Rejection('source-writeback-unavailable')
@@ -888,6 +889,15 @@ export function createRpcHandlers(
     'system.cancelAgentCliUpgrade': ({ agent }) => maintenance().cancel(agent),
     'system.environment': ({ refresh }) => environment.check(refresh ?? false),
     'system.installAgentCli': ({ agent }) => cliInstaller.install(agent),
+    'system.prepareForInstall': async () => {
+      await terminals.finishClosing()
+      return { released: await conversations.prepareForInstall() }
+    },
+    'system.shutdown': () => {
+      if (!requestShutdown) throw new Rejection('shutdown-unavailable')
+      requestShutdown()
+      return OK
+    },
     'tasks.list': ({ status }) => service.list(status),
     'tasks.get': ({ id }) => service.get(id),
     'tasks.create': (params, connection) => {
@@ -1061,7 +1071,10 @@ export function createRpcHandlers(
     'conversations.unwatchChat': ({ id }, connection) => { connection.watching.delete(id); return OK },
     'conversations.chatItems': ({ id, before, limit }, connection) => page(id, before, limit, connection),
     // Any idle time will do: Infinity is past every agent's last activity.
-    'conversations.releaseIdle': async () => ({ released: await conversations.releaseIdle(Infinity) }),
+    'conversations.releaseIdle': async () => {
+      await terminals.finishClosing()
+      return { released: await conversations.prepareForInstall() }
+    },
     'conversations.stop': async ({ id }) => {
       const stopped = await userActed(id, async () => {
         const child = conversations.get(id)

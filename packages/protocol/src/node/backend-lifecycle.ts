@@ -1,7 +1,7 @@
 import net from 'node:net'
 import { z } from 'zod'
 import type { AgentKind } from '../agent'
-import type { CoreEndpoint } from '../rpc'
+import { coreUrl, type CoreEndpoint } from '../rpc'
 import { readCoreEndpoint } from './core-endpoint'
 import { daemonSchemas } from './daemon-protocol'
 import { antumiPaths } from './paths'
@@ -43,6 +43,7 @@ export async function runningCore(home?: string): Promise<CoreEndpoint | null> {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const DaemonReply = z.object({ id: z.unknown(), result: z.record(z.string(), z.unknown()).optional() })
+const CoreReply = z.object({ id: z.unknown(), result: z.record(z.string(), z.unknown()).optional(), error: z.unknown().optional() })
 
 function parsedLine(line: string): unknown {
   try {
@@ -50,6 +51,48 @@ function parsedLine(line: string): unknown {
   } catch {
     return null
   }
+}
+
+// One JSON-RPC call to core without system.hello, so an app of another protocol version can still
+// ask an older or newer core to let its warm idle agents go or to shut down cleanly. Null when core
+// does not speak this method or closes without answering.
+function coreCall(endpoint: CoreEndpoint, method: 'system.prepareForInstall' | 'conversations.releaseIdle' | 'system.shutdown', timeoutMs = 5000): Promise<Record<string, unknown> | null> {
+  if (typeof WebSocket !== 'function') return Promise.resolve(null)
+  return new Promise((resolve) => {
+    let settled = false
+    let socket: WebSocket | null = null
+    const settle = (value: Record<string, unknown> | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try { socket?.close() } catch { /* Already closed. */ }
+      resolve(value)
+    }
+    const timer = setTimeout(() => settle(null), timeoutMs)
+    timer.unref?.()
+    try {
+      socket = new WebSocket(coreUrl(endpoint))
+    } catch {
+      settle(null)
+      return
+    }
+    socket.onopen = () => {
+      try { socket?.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: {} })) }
+      catch { settle(null) }
+    }
+    socket.onmessage = (event) => {
+      const reply = CoreReply.safeParse(parsedLine(String(event.data)))
+      if (!reply.success || reply.data.id !== 1) return
+      settle(reply.data.error !== undefined ? null : (reply.data.result ?? null))
+    }
+    socket.onerror = () => settle(null)
+    socket.onclose = () => settle(null)
+  })
+}
+
+async function prepareCoreForInstall(core: CoreEndpoint): Promise<boolean> {
+  if ((await coreCall(core, 'system.prepareForInstall', 15_000)) !== null) return true
+  return (await coreCall(core, 'conversations.releaseIdle', 15_000)) !== null
 }
 
 // One request to the daemon over its socket, as core speaks to it: a JSON line out, the line
@@ -77,6 +120,16 @@ function daemonCall(method: 'info' | 'retire', home?: string): Promise<Record<st
   })
 }
 
+// Asks the daemon to retire; if it still holds sessions, lets a running core release any warm idle
+// chat agents or already-closed terminal tabs first and asks once more.
+async function retireDaemonAfterReleasingIdle(home?: string): Promise<Record<string, unknown> | null> {
+  const first = await daemonCall('retire', home)
+  if (first === null || first.retired === true) return first
+  const core = await runningCore(home)
+  if (!core || !(await prepareCoreForInstall(core))) return first
+  return (await daemonCall('retire', home)) ?? first
+}
+
 function daemonReachable(home?: string): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = net.connect(antumiPaths(home).daemonSocket)
@@ -94,7 +147,7 @@ let reportedBusy: unknown = null
 export async function retireOldDaemon(version: string, home?: string, rule: ReplaceRule = {}): Promise<boolean> {
   const info = await daemonCall('info', home)
   if (!info || !replaces(typeof info.version === 'string' ? info.version : undefined, version, rule)) return false
-  const answer = await daemonCall('retire', home)
+  const answer = await retireDaemonAfterReleasingIdle(home)
   if (answer?.retired !== true) {
     // Asked every few minutes: say so once per daemon, not each time.
     if (reportedBusy !== info.pid) console.log(`[antumi] daemon ${String(info.version)} still runs ${String(answer?.live ?? '?')} sessions; keeping it until they end`)
@@ -118,6 +171,14 @@ async function retireCore(endpoint: CoreEndpoint, version: string): Promise<bool
     return !alive(endpoint.pid)
   }
   return exited(endpoint.pid)
+}
+
+// Stops core before an installer overwrites the app: asks over RPC first so Windows runs shutdown()
+// rather than hard-terminating without closing child helpers, falling back to SIGTERM.
+async function stopCoreForInstall(endpoint: CoreEndpoint, version: string): Promise<boolean> {
+  if ((await coreCall(endpoint, 'system.shutdown', 2000)) !== null && (await exited(endpoint.pid, 5000))) return true
+  if (!alive(endpoint.pid)) return true
+  return retireCore(endpoint, version)
 }
 
 // Whether a process still exists: only ESRCH says it does not (EPERM is one of someone else's).
@@ -175,15 +236,15 @@ export type BackendStop = { stopped: true } | { stopped: false; blockers: Instal
 
 // Before an installer replaces the app's files, which Windows will not do while daemon and core
 // run from them (and the NSIS installer ends every Antumi.exe it finds): the daemon leaves only if
-// it runs nothing (it decides, as for retireOldDaemon), then core goes. Running agents are never
-// stopped for an update; which sessions run comes back instead. Nothing counts as stopped until
-// its process is seen gone.
+// it runs nothing (it decides, as for retireOldDaemon), after core has let any warm idle chat
+// agents go; then core goes. Running agents are never stopped for an update; which sessions run
+// comes back instead. Nothing counts as stopped until its process is seen gone.
 export async function stopBackendForInstall(version: string, home?: string): Promise<BackendStop> {
   const presence = await daemonPresence(home)
   if (presence === 'unknown') return { stopped: false, blockers: null }
   if (presence === 'there') {
     const info = await daemonCall('info', home)
-    const answer = daemonSchemas.retire.result.safeParse(await daemonCall('retire', home))
+    const answer = daemonSchemas.retire.result.safeParse(await retireDaemonAfterReleasingIdle(home))
     if (!answer.success) return { stopped: false, blockers: null }
     if (!answer.data.retired) return { stopped: false, blockers: answer.data.blockers ?? [] }
     const pid = typeof info?.pid === 'number' ? info.pid : null
@@ -191,7 +252,7 @@ export async function stopBackendForInstall(version: string, home?: string): Pro
     if (!gone) return { stopped: false, blockers: null }
   }
   const core = await runningCore(home)
-  if (core && !(await retireCore(core, version))) return { stopped: false, blockers: null }
+  if (core && !(await stopCoreForInstall(core, version))) return { stopped: false, blockers: null }
   return { stopped: true }
 }
 

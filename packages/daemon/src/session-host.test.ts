@@ -182,6 +182,26 @@ describe('pipe sessions', () => {
     }
   })
 
+  it('reports exit and retires even when a detached grandchild inherits stdout and outlives the child', async () => {
+    const leave = vi.fn()
+    const { host, until, spawn, stdout, exited } = pipeHost({ version: '9.9.9', leave })
+    const sessionId = spawn(
+      `const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { detached: true, stdio: 'inherit' }); c.unref(); process.stdout.write(String(c.pid) + '\\n'); process.exit(0)`
+    )
+    let grandchild = 0
+    try {
+      await until(() => stdout(sessionId).some((event) => event.data.includes('\n')))
+      grandchild = Number(stdout(sessionId).map((event) => event.data).join('').trim())
+      await until(() => exited(sessionId), 3000)
+      expect(host.handlers.attach({ sessionId })).toMatchObject({ exited: true, exitCode: 0 })
+      expect(host.handlers.retire({})).toEqual({ retired: true, live: 0, blockers: [] })
+    } finally {
+      if (grandchild > 0) {
+        try { process.kill(grandchild, 'SIGKILL') } catch { /* already gone */ }
+      }
+    }
+  })
+
   it('refuses a command it cannot find', () => {
     const host = createSessionHost(() => {})
     expect(() => host.handlers.spawnPipe({ command: 'codex-not-installed', args: [], cwd: '/tmp', env: { PATH: '/nowhere' } }))
@@ -240,6 +260,10 @@ describe('retiring for an update', () => {
     const leave = vi.fn()
     const { host, until, stdout, exited } = pipeHost({ version: '9.9.9', leave })
     expect(host.handlers.info({})).toEqual({ version: '9.9.9', pid: process.pid, features: ['agent-cli-maintenance', 'clean-pipe', 'unset-env'] })
+    const terminalOwner = 'terminal:22222222-2222-4222-8222-222222222222'
+    const terminal = host.handlers.spawn({ command: process.execPath, args: [], cwd: process.cwd(), env: { ANTUMI_OWNER: terminalOwner }, cols: 80, rows: 24 }).sessionId
+    expect(host.handlers.list({}).sessions.find((session) => session.sessionId === terminal)?.owner).toBe(terminalOwner)
+    callbacks.exit({ exitCode: 0 })
     const keep = `process.stdout.write('ready'); setTimeout(() => {}, 20_000)`
     const owner = 'conversation:11111111-1111-4111-8111-111111111111'
     const agent = host.handlers.spawnPipe({ command: process.execPath, args: ['-e', keep], cwd: process.cwd(), env: { ANTUMI_OWNER: owner } }).sessionId

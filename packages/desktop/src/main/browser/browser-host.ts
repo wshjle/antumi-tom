@@ -87,6 +87,7 @@ function followSiteUserAgent(contents: WebContents, heldAtSize: () => boolean): 
 
 export type BrowserHost = {
   server: HostServer
+  hasOpenTabs(): boolean
   viewOf(tabId: string): WebContentsView | null
   viewportOf(tabId: string): BrowserViewport | null
   shutdown(): Promise<void>
@@ -447,6 +448,7 @@ export async function startBrowserHost(slot: WindowSlot, hostFile: string, confi
 
   return {
     server,
+    hasOpenTabs: () => registry.all().length > 0 || pluginRequests.size > 0,
     viewOf: (tabId) => views.get(tabId) ?? null,
     viewportOf: (tabId) => {
       try {

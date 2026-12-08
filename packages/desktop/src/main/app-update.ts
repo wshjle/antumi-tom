@@ -170,6 +170,30 @@ export class AppUpdater {
     return this.installing
   }
 
+  // Whether a verified download waits to be applied automatically on launch or window reopen.
+  canInstallPendingAutomatically(): boolean {
+    const release = this.release
+    const asset = release && installerFor(release, this.options.platform, this.options.arch, this.options.linuxPackage)
+    return Boolean(asset && this.hasDownload(asset))
+      && this.canDownloadAutomatically()
+      && !this.busy()
+      && this.state.status !== 'checking'
+      && (this.state.status === 'ready' || (this.state.status === 'error' && this.state.error === 'agents-running'))
+  }
+
+  // Applies a verified pending download on an automatic reopen (from system tray or Dock) when
+  // nothing blocks it; if agents or terminals still run, leaves the download ready without flashing
+  // an unprompted error banner.
+  async installPendingIfIdle(): Promise<boolean> {
+    if (!this.canInstallPendingAutomatically()) return false
+    await this.install()
+    if (this.current().status === 'installing') return true
+    if (this.state.status === 'error' && this.state.error === 'agents-running') {
+      this.set({ status: 'ready', error: null, blockers: [] })
+    }
+    return false
+  }
+
   private async installNow(): Promise<void> {
     if (this.automaticRun) await this.automaticRun
     const release = this.release
@@ -283,8 +307,10 @@ export class AppUpdater {
 
   private offer(release: Release, asset: ReleaseAsset | null, canInstall: boolean): void {
     this.release = release
+    const ready = Boolean(asset && this.hasDownload(asset))
     this.set({
-      status: asset && this.hasDownload(asset) ? 'ready' : 'available',
+      status: ready ? 'ready' : 'available',
+      ...(ready ? { error: null, blockers: [] } : {}),
       canInstall,
       latest: { version: versionOf(release), notes: (release.body ?? '').slice(0, NOTES_LIMIT), page: release.html_url, download: asset?.browser_download_url ?? null }
     })

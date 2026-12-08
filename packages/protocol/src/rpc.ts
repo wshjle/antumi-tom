@@ -518,6 +518,9 @@ export const rpcMethods = {
   'system.upgradeAgentCli': { params: z.object({ agent: AgentKind }), result: AgentCliUpgrade },
   'system.cancelAgentCliUpgrade': { params: z.object({ agent: AgentKind }), result: AgentCliStatus },
   'system.installAgentCli': { params: z.object({ agent: AgentKind }), result: Terminal },
+  // Releases warm idle chat agents and closed terminal tabs so an update can retire the daemon.
+  'system.prepareForInstall': { params: z.object({}), result: z.object({ released: z.number().int() }) },
+  'system.shutdown': { params: z.object({}), result: Ok },
   // A conversation's wire log: one stage's page (the newest stage without stageId), and the stages that have one.
   'debug.wire': { params: ConversationRef.extend({ stageId: z.string().optional(), before: z.number().int().nonnegative().optional() }), result: WirePage },
   // New entries of the conversation's wire log arrive as debug.wireEntries while watched.

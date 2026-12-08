@@ -166,7 +166,7 @@ export function createSessionHost(emit: (event: DaemonEvent) => void, awake: Awa
     },
     spawn({ cols, rows, ...launch }) {
       guard(launch.agent)
-      return track('pty', (events) => startPty(launch, cols, rows, events), launch.agent)
+      return track('pty', (events) => startPty(launch, cols, rows, events), launch.agent, undefined, launch.env[PROCESS_OWNER_ENV])
     },
     spawnPipe(launch) {
       if (!launch.agent && [...sessions.values()].some((session) => session.exitCode === null && session.upgradeId)) throw new Error('agent-cli-maintenance-running')

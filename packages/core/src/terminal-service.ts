@@ -5,7 +5,7 @@ import { stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { agentDescriptor, PROCESS_OWNER_ENV, processOwner, Terminal, type AgentKind, type AgentCliInstallation, type ProcessOwner, type TerminalOutput } from '@antumi/protocol'
+import { agentDescriptor, parseProcessOwner, PROCESS_OWNER_ENV, processOwner, Terminal, type AgentKind, type AgentCliInstallation, type ProcessOwner, type TerminalOutput } from '@antumi/protocol'
 import { nodeLaunchHost, resolveCommand, type LaunchHost, type SessionInfo } from '@antumi/protocol/node'
 import type { SessionHost } from './daemon-client'
 import { Rejection } from './rejection'
@@ -82,9 +82,12 @@ export class TerminalService {
   private readonly db: DatabaseSync
   private beforeCloseUpgrade: (() => Promise<void>) | null = null
   private readonly stopping = new Map<string, Promise<void>>()
+  private readonly forceTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly confirming = new Map<string, Promise<void>>()
+  private readonly closing = new Set<string>()
   private readonly closedCommands = new Map<string, string>()
   private readonly spawning = new Map<string, Set<Promise<Terminal>>>()
+  private spawningCount = 0
   private readonly exits = new Map<string, ((exitCode: number | null) => void)[]>()
 
   constructor(
@@ -101,6 +104,8 @@ export class TerminalService {
   onBeforeCloseUpgrade(reconcile: () => Promise<void>): void { this.beforeCloseUpgrade = reconcile }
 
   close(): void {
+    for (const timer of this.forceTimers.values()) clearTimeout(timer)
+    this.forceTimers.clear()
     this.db.close()
   }
 
@@ -139,12 +144,17 @@ export class TerminalService {
     const prompt = colorPrompt && this.prompt ? await this.prompt.env(shell.command).catch(() => null) : null
     const id = randomUUID()
     const env = { ...terminalEnv(), ...prompt, ...ownedBy({ kind: 'terminal', id }) }
-    const { sessionId } = await this.daemon.request('spawn', { command: shell.command, args: shell.args, cwd: folder, env, cols: 100, rows: 30 })
-    const terminal = { id, sessionId, cwd: folder, title: path.basename(folder) || folder, createdAt: this.now() }
-    this.db.prepare('INSERT INTO terminals (id, session_id, cwd, title, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run(terminal.id, terminal.sessionId, terminal.cwd, terminal.title, terminal.createdAt)
-    this.changed()
-    return terminal
+    this.spawningCount++
+    try {
+      const { sessionId } = await this.daemon.request('spawn', { command: shell.command, args: shell.args, cwd: folder, env, cols: 100, rows: 30 })
+      const terminal = { id, sessionId, cwd: folder, title: path.basename(folder) || folder, createdAt: this.now() }
+      this.db.prepare('INSERT INTO terminals (id, session_id, cwd, title, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(terminal.id, terminal.sessionId, terminal.cwd, terminal.title, terminal.createdAt)
+      this.changed()
+      return terminal
+    } finally {
+      this.spawningCount--
+    }
   }
 
   // An agent's command in a tab of its own, in the folder it asked for (else the conversation's).
@@ -166,13 +176,20 @@ export class TerminalService {
     const shell = commandShell(command)
     // Owned by the conversation rather than the tab: a server it starts outlives a closed tab.
     const env = { ...terminalEnv(), ...options.env, ...ownedBy({ kind: 'conversation', id: conversationId }) }
-    const { sessionId } = await this.daemon.request('spawn', { command: shell.command, args: shell.args, cwd: folder, env, cols: 120, rows: 32 })
     const title = options.title ?? (command.length > 60 ? `${command.slice(0, 59)}…` : command)
     const purpose = options.purpose ?? null
-    const terminal = { id: randomUUID(), sessionId, cwd: folder, title, createdAt: this.now(), conversationId, command, purpose }
-    this.db.prepare('INSERT INTO terminals (id, session_id, cwd, title, created_at, conversation_id, command, purpose) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(terminal.id, terminal.sessionId, terminal.cwd, terminal.title, terminal.createdAt, conversationId, command, purpose)
-    this.changed()
+    let sessionId: string
+    let terminal: { id: string; sessionId: string; cwd: string; title: string; createdAt: number; conversationId: string; command: string; purpose: TerminalPurpose | null }
+    this.spawningCount++
+    try {
+      ({ sessionId } = await this.daemon.request('spawn', { command: shell.command, args: shell.args, cwd: folder, env, cols: 120, rows: 32 }))
+      terminal = { id: randomUUID(), sessionId, cwd: folder, title, createdAt: this.now(), conversationId, command, purpose }
+      this.db.prepare('INSERT INTO terminals (id, session_id, cwd, title, created_at, conversation_id, command, purpose) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(terminal.id, terminal.sessionId, terminal.cwd, terminal.title, terminal.createdAt, conversationId, command, purpose)
+      this.changed()
+    } finally {
+      this.spawningCount--
+    }
     // A command that fails at once can end before the spawn reply reaches core.
     const attached = await this.daemon.request('attach', { sessionId }).catch(() => null)
     if (attached?.exited) this.handleExit(sessionId, attached.exitCode)
@@ -237,11 +254,18 @@ export class TerminalService {
       if (unsetEnv.length) throw new Rejection('daemon-outdated', '当前运行的 Antumi 后台版本过旧，无法安全隔离环境变量，请重启后台后重试')
     }
     const launch = { ...argv, agent, cwd, env: { ...terminalEnv(), ...env, ...ownedBy({ kind: 'terminal', id }) }, ...(unsetEnv?.length ? { unsetEnv: [...unsetEnv] } : {}) }
-    const { sessionId } = io === 'pipe' ? await this.daemon.request('spawnPipe', launch) : await this.daemon.request('spawn', { ...launch, cols: 120, rows: 32 })
-    const terminal = { id, sessionId, cwd, title, createdAt: this.now(), command }
-    this.db.prepare('INSERT INTO terminals (id, session_id, cwd, title, created_at, command) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(terminal.id, sessionId, cwd, terminal.title, terminal.createdAt, terminal.command)
-    this.changed()
+    let sessionId: string
+    let terminal: { id: string; sessionId: string; cwd: string; title: string; createdAt: number; command: string }
+    this.spawningCount++
+    try {
+      ({ sessionId } = io === 'pipe' ? await this.daemon.request('spawnPipe', launch) : await this.daemon.request('spawn', { ...launch, cols: 120, rows: 32 }))
+      terminal = { id, sessionId, cwd, title, createdAt: this.now(), command }
+      this.db.prepare('INSERT INTO terminals (id, session_id, cwd, title, created_at, command) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(terminal.id, sessionId, cwd, terminal.title, terminal.createdAt, terminal.command)
+      this.changed()
+    } finally {
+      this.spawningCount--
+    }
     // A missing shell or download tool can end before the spawn reply reaches core.
     const attached = await this.daemon.request('attach', { sessionId }).catch(() => null)
     if (attached?.exited) this.handleExit(sessionId, attached.exitCode)
@@ -285,12 +309,27 @@ export class TerminalService {
     }
   }
 
+  private missingSession(error: unknown): boolean {
+    return (error instanceof Rejection && error.reason === 'session-not-found') || (error instanceof Error && error.message === 'session-not-found')
+  }
+
   private stopSession(sessionId: string): Promise<void> {
     let stopping = this.stopping.get(sessionId)
     if (!stopping) {
-      stopping = this.daemon.request('kill', { sessionId }).then(() => {}, (error: unknown) => {
+      stopping = this.daemon.request('kill', { sessionId }).then(() => {
+        if (!this.stopping.has(sessionId) && !this.closing.has(sessionId)) return
+        if (this.forceTimers.has(sessionId)) return
+        const timer = setTimeout(() => {
+          this.forceTimers.delete(sessionId)
+          if (this.stopping.has(sessionId) || this.closing.has(sessionId)) {
+            void this.daemon.request('kill', { sessionId, force: true }).catch(() => {})
+          }
+        }, 2000)
+        timer.unref()
+        this.forceTimers.set(sessionId, timer)
+      }, (error: unknown) => {
         this.stopping.delete(sessionId)
-        if (error instanceof Error && error.message === 'session-not-found') this.handleExit(sessionId)
+        if (this.missingSession(error)) this.handleExit(sessionId)
         else throw error
       })
       this.stopping.set(sessionId, stopping)
@@ -311,7 +350,7 @@ export class TerminalService {
           const row = this.rows().find((terminal) => terminal.sessionId === sessionId)
           if (row?.exited === 1) return
           const attached = await this.daemon.request('attach', { sessionId }).catch((error: unknown) => {
-            if (error instanceof Error && error.message === 'session-not-found') return null
+            if (this.missingSession(error)) return null
             throw error
           })
           if (settled) return
@@ -331,6 +370,26 @@ export class TerminalService {
       this.confirming.set(sessionId, confirming)
     }
     return confirming
+  }
+
+  // Ensures any terminal tabs the user already closed (or unowned terminal sessions left behind in
+  // the daemon) finish exiting before the daemon decides whether an app update may proceed.
+  async finishClosing(): Promise<void> {
+    const sessions = new Set<string>([...this.closing, ...this.closedCommands.keys()])
+    if (this.spawningCount === 0) {
+      const listed = await this.daemon.request('list', {}).catch(() => null)
+      for (const info of listed?.sessions ?? []) {
+        if (info.exited || info.upgradeId || this.owns(info.sessionId)) continue
+        const owner = info.owner ? parseProcessOwner(info.owner) : null
+        if (info.io === 'pty' || owner?.kind === 'terminal') sessions.add(info.sessionId)
+      }
+    }
+    await Promise.all([...sessions].map(async (sessionId) => {
+      await this.daemon.request('kill', { sessionId, force: true }).catch((error: unknown) => {
+        if (this.missingSession(error)) this.handleExit(sessionId)
+      })
+      await this.waitForConfirmedExit(sessionId).catch(() => {})
+    }))
   }
 
   async stopForConversation(conversationId: string): Promise<void> {
@@ -359,12 +418,19 @@ export class TerminalService {
   }
 
   private closeTab(row: Row): void {
-    if (row.conversationId && row.exited !== 1) this.closedCommands.set(row.sessionId, row.conversationId)
+    if (row.exited !== 1) {
+      this.closing.add(row.sessionId)
+      if (row.conversationId) this.closedCommands.set(row.sessionId, row.conversationId)
+    }
     this.remove(row.sessionId)
   }
 
   // Interactive shells close on exit; finite commands keep their output and exit code.
   handleExit(sessionId: string, exitCode: number | null = null): void {
+    const force = this.forceTimers.get(sessionId)
+    if (force) clearTimeout(force)
+    this.forceTimers.delete(sessionId)
+    this.closing.delete(sessionId)
     this.closedCommands.delete(sessionId)
     this.stopping.delete(sessionId)
     const row = this.rows().find((each) => each.sessionId === sessionId)

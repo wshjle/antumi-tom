@@ -435,4 +435,28 @@ describe('AppUpdater', () => {
     expect(downloads()).toBe(1)
   })
 
+  it('applies a verified pending update on window reopen when idle, and stays quietly ready if sessions still run', async () => {
+    const { instance, installed, downloads } = updater([verifiedRelease()], bytes, { refuse: 1, busy: [{ sessionId: 'chat', agent: 'claude' }] })
+    await instance.check()
+    expect(instance.canInstallPendingAutomatically()).toBe(true)
+    expect(await instance.installPendingIfIdle()).toBe(false)
+    expect(installed).toHaveLength(0)
+    expect(instance.current()).toMatchObject({ status: 'ready', error: null, blockers: [] })
+
+    expect(await instance.installPendingIfIdle()).toBe(true)
+    expect(installed).toHaveLength(1)
+    expect(downloads()).toBe(1)
+  })
+
+  it('does not install on window reopen when automatic updates are disabled or the version is skipped', async () => {
+    const { instance, installed } = updater([verifiedRelease()], bytes)
+    await instance.check()
+    await instance.setAutomatic(false)
+    expect(await instance.installPendingIfIdle()).toBe(false)
+    await instance.setAutomatic(true)
+    await instance.skip('0.19.5')
+    expect(await instance.installPendingIfIdle()).toBe(false)
+    expect(installed).toHaveLength(0)
+  })
+
 })

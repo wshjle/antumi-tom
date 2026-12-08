@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { chmod, mkdtemp, rm } from 'node:fs/promises'
+import http from 'node:http'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -105,6 +107,58 @@ async function fakeCore(version: string | undefined, pid: number, listening = tr
   await writeCoreEndpoint({ port: address.port, token: 't', pid, protocolVersion: 1, ...(version === undefined ? {} : { version }) }, home)
 }
 
+// A minimal WebSocket JSON-RPC server standing in for core's RPC endpoint.
+async function fakeCoreRpc(
+  version: string,
+  pid: number,
+  methods: Record<string, () => Record<string, unknown> | null>
+): Promise<{ asked: string[] }> {
+  const asked: string[] = []
+  const sockets = new Set<import('node:stream').Duplex>()
+  const server = http.createServer()
+  server.on('upgrade', (req, socket) => {
+    if (req.url !== '/?token=t' || typeof req.headers['sec-websocket-key'] !== 'string') {
+      socket.destroy()
+      return
+    }
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+    socket.on('error', () => {})
+    const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+    socket.on('data', (buf: Buffer) => {
+      if (buf.length < 6 || (buf[0]! & 0x0f) !== 1) return
+      let offset = 2
+      let length = buf[1]! & 0x7f
+      if (length === 126) { length = buf.readUInt16BE(2); offset = 4 }
+      const mask = buf.subarray(offset, offset + 4)
+      const payload = Buffer.from(buf.subarray(offset + 4, offset + 4 + length))
+      for (let i = 0; i < payload.length; i++) payload[i]! ^= mask[i % 4]!
+      const { id, method } = JSON.parse(payload.toString('utf8')) as { id: number; method: string }
+      asked.push(method)
+      const handler = methods[method]
+      const result = handler ? handler() : null
+      const body = Buffer.from(JSON.stringify(result !== null
+        ? { jsonrpc: '2.0', id, result }
+        : { jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } }))
+      const header = body.length < 126
+        ? Buffer.from([0x81, body.length])
+        : Buffer.from([0x81, 126, (body.length >> 8) & 0xff, body.length & 0xff])
+      socket.write(Buffer.concat([header, body]))
+    })
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('no port')
+  cleanup.push(() => new Promise((resolve) => {
+    for (const each of sockets) each.destroy()
+    server.close(() => resolve(undefined))
+  }))
+  await writeCoreEndpoint({ port: address.port, token: 't', pid, protocolVersion: 999, version }, home)
+  return { asked }
+}
+
 // A socket file no daemon listens on any more, as one killed outright leaves it.
 async function staleSocket(): Promise<void> {
   const socketPath = antumiPaths(home).daemonSocket
@@ -191,6 +245,21 @@ describe.skipIf(process.platform === 'win32')('backend lifecycle', () => {
       expect(await retireOldDaemon(APP, home, { keepNewer: true })).toBe(false)
       expect(daemon.asked).toEqual(['info'])
       expect(await retireOldDaemon(APP, home)).toBe(true)
+    })
+
+    it('retires an older daemon once a running core releases its warm idle session', async () => {
+      const state: FakeDaemon = { version: OLD, pid: 105, live: 1 }
+      const daemon = await fakeDaemon(state)
+      const coreRpc = await fakeCoreRpc(OLD, process.pid, {
+        'system.prepareForInstall': () => {
+          state.live = 0
+          return { released: 1 }
+        }
+      })
+      expect(await retireOldDaemon(APP, home)).toBe(true)
+      expect(coreRpc.asked).toEqual(['system.prepareForInstall'])
+      expect(daemon.asked).toEqual(['info', 'retire', 'retire'])
+      expect(await daemonPresence(home)).toBe('gone')
     })
   })
 
@@ -301,6 +370,45 @@ describe.skipIf(process.platform === 'win32')('backend lifecycle', () => {
       await fakeDaemon({ version: APP, pid: daemonProcess.pid, onRetire: () => daemonProcess.proc.kill('SIGKILL') })
       await fakeCore(APP, core.pid)
       expect(await stopBackendForInstall(APP, home)).toEqual({ stopped: true })
+      expect(await gone(daemonProcess.proc)).toBe(true)
+      expect(await gone(core.proc)).toBe(true)
+    })
+
+    it('asks core to release warm idle sessions before retiring the daemon, and shuts core down over RPC', async () => {
+      const daemonProcess = await child()
+      const core = await child(true)
+      const state: FakeDaemon = { version: APP, pid: daemonProcess.pid, live: 1, blockers: [{ sessionId: 'idle-chat', agent: 'claude' }], onRetire: () => daemonProcess.proc.kill('SIGKILL') }
+      const daemon = await fakeDaemon(state)
+      const coreRpc = await fakeCoreRpc(APP, core.pid, {
+        'system.prepareForInstall': () => {
+          state.live = 0
+          return { released: 1 }
+        },
+        'system.shutdown': () => {
+          setTimeout(() => core.proc.kill('SIGKILL'), 20)
+          return { ok: true }
+        }
+      })
+      expect(await stopBackendForInstall(APP, home)).toEqual({ stopped: true })
+      expect(coreRpc.asked).toEqual(['system.prepareForInstall', 'system.shutdown'])
+      expect(daemon.asked).toEqual(['info', 'retire', 'retire'])
+      expect(await gone(daemonProcess.proc)).toBe(true)
+      expect(await gone(core.proc)).toBe(true)
+    })
+
+    it('falls back to conversations.releaseIdle and SIGTERM against an older core', async () => {
+      const daemonProcess = await child()
+      const core = await child()
+      const state: FakeDaemon = { version: OLD, pid: daemonProcess.pid, live: 1, onRetire: () => daemonProcess.proc.kill('SIGKILL') }
+      await fakeDaemon(state)
+      const coreRpc = await fakeCoreRpc(OLD, core.pid, {
+        'conversations.releaseIdle': () => {
+          state.live = 0
+          return { released: 1 }
+        }
+      })
+      expect(await stopBackendForInstall(APP, home)).toEqual({ stopped: true })
+      expect(coreRpc.asked).toEqual(['system.prepareForInstall', 'conversations.releaseIdle', 'system.shutdown'])
       expect(await gone(daemonProcess.proc)).toBe(true)
       expect(await gone(core.proc)).toBe(true)
     })
