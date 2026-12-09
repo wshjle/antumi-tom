@@ -39,6 +39,17 @@ describe('models before an imported session resumes', () => {
     expect(useAgentCatalog).toHaveBeenCalledWith('zcode', true, null, providerId)
   })
 
+  it('uses native models for agents that do not support model providers or run on an unsupported route', () => {
+    const providerId = '00000000-0000-4000-8000-000000000123'
+    renderToStaticMarkup(createElement(ChatOptionsBar, { conversation: { ...conversation, agent: 'antigravity', modelProvider: providerId }, state: null }))
+    expect(useAgentCatalog).toHaveBeenLastCalledWith('antigravity', true, null, undefined)
+    renderToStaticMarkup(createElement(ChatOptionsBar, {
+      conversation: { ...conversation, agent: 'codex', modelProvider: providerId, route: { providerId, name: 'EvoHub', reason: 'agent-unsupported' } },
+      state: null
+    }))
+    expect(useAgentCatalog).toHaveBeenLastCalledWith('codex', true, null, undefined)
+  })
+
   it('discards stale stage models after a provider switch that still needs to restart', () => {
     const render = (selected: string | null) => renderToStaticMarkup(createElement(ChatOptionsBar, {
       conversation: { ...conversation, providerChangePending: true, chatOptions: { permissionMode: null, model: selected, effort: null, account: null } },

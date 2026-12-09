@@ -93,7 +93,10 @@ export function ChatOptionsBar({ conversation, state, compact = false, repairPer
   const [switchingProvider, setSwitchingProvider] = useState(false)
   const providers = useCore((s) => s.modelProviders)
   const activeBackend = useAgentBackend(agent)
-  const catalog = useAgentCatalog(agent, !running && (!state?.models.length || Boolean(conversation.providerChangePending)), providerFor(providers, conversation.modelProvider, agent), conversation.modelProvider)
+  const catalogProvider = agentDescriptor(agent).capabilities.modelProviders.length > 0 && conversation.route?.reason !== 'agent-unsupported'
+    ? conversation.modelProvider
+    : undefined
+  const catalog = useAgentCatalog(agent, !running && (!state?.models.length || Boolean(conversation.providerChangePending)), providerFor(providers, catalogProvider, agent), catalogProvider)
   const availableModels = conversation.providerChangePending ? catalog?.models ?? [] : state?.models.length ? state.models : running ? [] : catalog?.models ?? []
   // An older core takes options only from a running agent.
   if (!running && !next && !repairPermission) return null

@@ -5,7 +5,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { AgentProfile, Conversation, ModelProvider, Task, RpcRequest, createRpcClient, type ChatImage, type RpcConnection } from '@antumi/protocol'
 import { useCore } from '../core-store'
 import { chooseHandoffModel, chooseHandoffProvider, proposeHandoff, useHandoffs } from '../chat-handoff'
-import { useComposerHandoff, type ComposerHandoff } from './ChatHandoff'
+import { useComposerHandoff, handoffSelectedProvider, HandoffProviderPicker, type ComposerHandoff } from './ChatHandoff'
 
 vi.mock('zustand', async (load) => {
   const zustand = await load<typeof import('zustand')>()
@@ -103,4 +103,30 @@ it('keeps the inherited provider explicit until the user chooses another route',
   // An older core is sent no provider at all.
   useCore.setState({ rpc: { ...rpc, features: [] } })
   expect(readHandoff(conversation, []).target?.options).not.toHaveProperty('modelProvider')
+})
+
+it('omits the inherited provider when handing off to an agent that does not support model providers', async () => {
+  const evohub = ModelProvider.parse({ id: 'evohub', name: 'EvoHub', preset: 'custom', anthropic: { baseUrl: 'https://evohub.example.com', auth: 'auth_token', env: {} }, openai: null, models: [{ id: 'claude-sonnet', label: null, contextWindow: null, maxOutput: null, efforts: [] }], defaultModel: 'claude-sonnet', smallModel: 'claude-sonnet', agents: ['claude'], hasKey: true, revision: 1, createdAt: 0, updatedAt: 0 })
+  const conversation = Conversation.parse({ id: '22222222-2222-4222-8222-222222222222', title: 'Review', titleLocked: false, agent: 'claude', modelProvider: 'evohub', workspacePath: '/project', projectPaths: ['/project'], managedWorkspace: false, sessionId: null, createdAt: 1, updatedAt: 1 })
+  const sent: ReturnType<typeof RpcRequest.parse>[] = []
+  const client = createRpcClient((wire) => sent.push(RpcRequest.parse(JSON.parse(wire))))
+  const rpc: RpcConnection = { ...client, features: ['handoff-provider', 'handoff-model'], close() {}, closed: new Promise(() => {}) }
+  useCore.setState({ rpc, modelProviders: [evohub], conversations: { [conversation.id]: conversation } })
+
+  for (const agent of ['antigravity', 'kimi'] as const) {
+    proposeHandoff(conversation.id, agent)
+    expect(handoffSelectedProvider(agent, conversation.modelProvider, useHandoffs.getState()[conversation.id])).toBeUndefined()
+    expect(renderToStaticMarkup(createElement(HandoffProviderPicker, { conversationId: conversation.id, agent }))).toBe('')
+    const handoff = readHandoff(conversation, [])
+    expect(handoff.target?.options).not.toHaveProperty('modelProvider')
+  }
+
+  proposeHandoff(conversation.id, 'antigravity')
+  const handoff = readHandoff(conversation, [])
+  const sending = handoff.send('Continue here')
+  await vi.waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0]).toMatchObject({ method: 'conversations.handoff', params: { id: conversation.id, agent: 'antigravity', note: 'Continue here' } })
+  expect(sent[0]?.params).not.toHaveProperty('modelProvider')
+  client.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]!.id, result: { ...conversation, agent: 'antigravity' } }))
+  expect(await sending).toBe(true)
 })

@@ -129,7 +129,10 @@ export function useStartOptions(agent: AgentKind | null, from: { modelProvider?:
   const defaults = useSession((state) => state.settings.defaultProviders?.[state.current ?? ''] ?? EMPTY_PROVIDER_DEFAULTS)
   const providers = useSession((state) => state.providers)
   const [providerPicks, setProviderPicks] = useState<Partial<Record<AgentKind, string | null>>>({})
-  const providerId = agent ? providerPicks[agent] !== undefined ? providerPicks[agent] : from.modelProvider !== undefined ? from.modelProvider : defaults[agent] ?? null : null
+  const takesProviders = Boolean(agent && agentDescriptor(agent).capabilities.modelProviders.length > 0)
+  const providerId = agent && takesProviders
+    ? (providerPicks[agent] !== undefined ? providerPicks[agent] : from.modelProvider !== undefined ? from.modelProvider : defaults[agent] ?? null)
+    : null
   const selected = providers.find((provider) => provider.id === providerId)
   const key = `${agent}|${providerId ?? ''}|${selected?.revision ?? ''}`
   const [catalogs, setCatalogs] = useState<Record<string, ChatCatalog | null>>({})
@@ -160,7 +163,7 @@ export function useStartOptions(agent: AgentKind | null, from: { modelProvider?:
     efforts,
     effort: pick.effort && efforts.includes(pick.effort) ? pick.effort : null,
     // Sent only when picked: left out, the computer starts the agent's own.
-    picked: { modelProvider: providerId ?? null, model: pick.model && model?.id === pick.model ? pick.model : undefined, effort: pick.effort && efforts.includes(pick.effort) ? pick.effort : undefined },
+    picked: { ...(takesProviders ? { modelProvider: providerId ?? null } : {}), model: pick.model && model?.id === pick.model ? pick.model : undefined, effort: pick.effort && efforts.includes(pick.effort) ? pick.effort : undefined },
     pickModel: (id: string) => set({ model: id }),
     pickEffort: (effort: string) => set({ effort }),
     pickMode: (mode: ChatPermissionMode) => set({ mode })

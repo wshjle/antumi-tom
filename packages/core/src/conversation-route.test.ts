@@ -26,6 +26,8 @@ describe('decideRoute', () => {
     expect(decideRoute('gw', 'claude', stage(true), null).kind).toBe('unavailable')
     expect(decideRoute('gw', 'claude', stage(true), { ...resolved, provider: { ...provider, agents: ['opencode'] } }).kind).toBe('unavailable')
     expect(decideRoute('gw', 'claude', null, null).kind).toBe('unavailable')
+    expect(decideRoute('gw', 'antigravity', null, null)).toEqual({ kind: 'own', unsupported: true })
+    expect(decideRoute('gw', 'kimi', null, null)).toEqual({ kind: 'own', unsupported: true })
   })
 
   it('tells routes apart by provider, wire and address only', () => {

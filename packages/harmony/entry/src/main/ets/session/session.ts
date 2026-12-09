@@ -734,7 +734,7 @@ export class Session {
       id: id, agent: options.agent, note: options.note, stopRunning: options.stopRunning, allowBypass: true,
       permissionMode: options.permissionMode, model: options.model, effort: options.effort
     }
-    if (this.welcome !== null && this.welcome.features.indexOf('handoff-provider') >= 0) params['modelProvider'] = options.modelProvider
+    if (this.welcome !== null && this.welcome.features.indexOf('handoff-provider') >= 0 && options.modelProvider !== undefined) params['modelProvider'] = options.modelProvider
     const done = parseConversation(await this.call('conversations.handoff', params))
     if (done === null) return false
     this.conversations.set(done.id, done)
@@ -1423,7 +1423,7 @@ export interface HandoffOptions {
   note: string
   stopRunning: boolean
   permissionMode: string
-  modelProvider: string | null
+  modelProvider?: string | null
   model: string | null
   effort: string | null
 }

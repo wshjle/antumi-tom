@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { Session } from '../session/session';
 import { Conversation, agentName } from '../model/conversation';
+import { agentTakesProviders } from '../model/usage';
 import { say } from '../model/words';
 import { sessionFor } from '../common/SessionPage';
 import { AgentChips, StartOptionsView, StartPick, loadModels } from '../common/StartOptions';
@@ -51,7 +52,7 @@ struct HandoffPage {
     const pick = new StartPick();
     pick.agent = agent;
     const current = this.conversation();
-    pick.provider = current === null ? null : current.modelProvider;
+    pick.provider = current !== null && agentTakesProviders(agent) ? current.modelProvider : null;
     this.pick = pick;
     if (this.session !== null) loadModels(this.session, pick);
   }
@@ -69,7 +70,8 @@ struct HandoffPage {
     const done = await session.handOff(this.conversationId, {
       agent: agent, note: this.note.trim(), stopRunning: stopRunning,
       permissionMode: this.pick.shownMode(current === null ? null : current.permissionMode),
-      modelProvider: this.pick.provider, model: this.pick.pickedModel(), effort: this.pick.pickedEffort()
+      modelProvider: agentTakesProviders(agent) ? this.pick.provider : undefined,
+      model: this.pick.pickedModel(), effort: this.pick.pickedEffort()
     });
     this.busy = false;
     if (done && this.pathStack !== null) this.pathStack.pop();
