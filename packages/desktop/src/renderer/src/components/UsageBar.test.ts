@@ -78,7 +78,7 @@ describe('status bar usage visibility', () => {
     usePreferences.setState({ usageBarMode: 'minimal' })
     const minimal = render()
     expect(minimal).toContain('59%')
-    expect(minimal).toContain('4 天 6 小时')
+    expect(minimal).toContain('4d 6h')
     expect(minimal).toContain('width:59%')
     expect(minimal).not.toContain('>5h ')
     expect(minimal).not.toContain('40%')

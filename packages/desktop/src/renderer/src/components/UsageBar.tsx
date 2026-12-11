@@ -29,7 +29,7 @@ import { useInstalledAgents } from '../installed-agents'
 import { usageLabel, agentLabel } from '../labels'
 import { usePreferences, type Preferences } from '../preferences'
 import { adviceText, alternativeAgent, lighterWorkStep, paceText, spacedText } from '../quota-advice-text'
-import { clearsText, displayPercent, elapsedPercent, formatClock, formatDuration, globalResetText, percentText, resetText, shownPercent, SPEND_OUTCOME_TEXT, spendNote, useNow, windowLabel } from '../usage-format'
+import { clearsText, compactDuration, displayPercent, elapsedPercent, formatClock, formatDuration, globalResetText, percentText, resetText, shownPercent, SPEND_OUTCOME_TEXT, spendNote, useNow, windowLabel } from '../usage-format'
 import { AgentIcon, CheckIcon, InfoIcon, WarningIcon } from './icons'
 import { Spinner } from './Spinner'
 import { MonthlyQuotaLink } from './MonthlyQuotaLink'
@@ -547,7 +547,7 @@ function UsageSegment({ usage, now }: { usage: AgentUsage; now: number }) {
             {percentText(window, display)}
             {mode === 'minimal' && window.resetsAt !== null && (
               <span className="usage-minimal-reset" title={resetText(window, now)}>
-                {window.resetsAt <= now ? t('UsageBar.resettingSoon') : formatDuration(window.resetsAt - now)}
+                {window.resetsAt <= now ? t('UsageBar.resettingSoon') : compactDuration(window.resetsAt - now)}
               </span>
             )}
           </span>
