@@ -16,7 +16,7 @@ import { currentInstalledAgents, otherInstalledAgent, useInstalledAgents } from 
 import { askConfirm, askConfirmWithOption } from '../confirm-dialog'
 import { cleanAway, worktreesToOffer } from '../conversation-worktrees'
 import { refreshWorktrees } from '../worktree-store'
-import { usePreferences } from '../preferences'
+import { removePinnedConversationOrder, usePreferences } from '../preferences'
 import { pinAgent } from '../pinned-agents'
 import { sourceProject } from '../project-choices'
 
@@ -148,8 +148,10 @@ export function renameConversation(id: string, title: string) {
   return perform((rpc) => rpc.call('conversations.rename', { id, title }))
 }
 
-export function pinConversation(id: string, pinned: boolean) {
-  return perform((rpc) => rpc.call('conversations.setPinned', { id, pinned }))
+export async function pinConversation(id: string, pinned: boolean) {
+  const result = await perform((rpc) => rpc.call('conversations.setPinned', { id, pinned }))
+  if (result && !pinned) removePinnedConversationOrder(id, result.taskId)
+  return result
 }
 
 // Archiving one with a worktree of its own asks first, offering to clean that worktree as well:

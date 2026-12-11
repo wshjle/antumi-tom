@@ -1275,6 +1275,55 @@ span.chat-translate .spinner { width: 12px; height: 12px; }
 .conversation-group[data-project-style] .conversation-row > :is(.agent-status-mark, .discussion-mark) { margin-top: 0; }
 .conversation-group[data-project-style] .agent-status-mark[data-glyph='running'] .agent-status-ring { display: none; }
 
+/* Leading pin button shown on row hover, and drop indicator for reordering pinned rows. */
+.conversation-row-item { position: relative; }
+.conversation-row-item:hover > .conversation-row:not([aria-current='true'], [data-renaming]) { background: var(--surface-muted); }
+.conversation-row-pin {
+  position: absolute;
+  left: 9px;
+  top: 7px;
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s, background-color 0.12s, color 0.12s;
+}
+.conversation-row-pin svg { width: 13px; height: 13px; }
+.conversation-list[data-density='compact'] .conversation-row-pin { top: 4px; }
+.conversation-group[data-project-style] .conversation-row-pin {
+  left: 10px;
+  top: 50%;
+  width: 20px;
+  height: 20px;
+  transform: translateY(-50%);
+}
+.conversation-row-item:is(:hover, :focus-within) > .conversation-row-pin,
+:where(.conversation-group[data-project-style='simple']) .conversation-row-pin[data-pinned] { opacity: 1; pointer-events: auto; }
+.conversation-row-item:has(> .conversation-row-pin):is(:hover, :focus-within) > .conversation-row > :is(.agent-status-mark, .discussion-mark) { opacity: 0; }
+.conversation-group[data-project-style] .conversation-row-item:has(> .conversation-row-pin):is(:hover, :focus-within) > .conversation-row > :is(.agent-status-mark, .discussion-mark) { opacity: 1; }
+.conversation-row-pin:hover:not([data-pinned]) { background: var(--fill-2); color: var(--text); }
+.conversation-row-pin[data-pinned] { color: var(--accent); }
+.conversation-row-pin[data-pinned]:hover { background: var(--accent-bg); color: var(--accent); }
+.conversation-row-item[data-dragging] { opacity: 0.45; }
+.conversation-row-item:is([data-dragging], [data-drop-position]) > .conversation-row-pin { opacity: 0; pointer-events: none; }
+.conversation-row-item[data-drop-position]::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 2;
+}
+.conversation-row-item[data-drop-position='before']::after { top: -1px; }
+.conversation-row-item[data-drop-position='after']::after { bottom: -1px; }
+
 /* A conversation's details beside its row (ConversationPeek): read, never reached for. */
 .conversation-peek {
   position: fixed;

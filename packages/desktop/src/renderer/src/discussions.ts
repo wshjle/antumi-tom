@@ -3,6 +3,7 @@ import { create } from 'zustand'
 import { researchRound, reviewRound, type AgentKind, type Discussion, type DiscussionAction, type DiscussionAttachmentInput, type DiscussionCreate, type DiscussionFormat, type DiscussionMemberFields, type DiscussionMemberStatus, type DiscussionPost, type DiscussionState } from '@antumi/protocol'
 import { perform } from './core-store'
 import { agentLabel } from './labels'
+import { removePinnedConversationOrder } from './preferences'
 
 // Each open group chat's posts, by discussion id: fetched when its page opens, kept up by
 // discussions.posts after. A discussion not fetched yet has no entry, so a post or two arriving
@@ -72,8 +73,10 @@ export function renameDiscussion(id: string, title: string): Promise<Discussion 
   return perform((rpc) => rpc.call('discussions.rename', { id, title }))
 }
 
-export function setDiscussionPinned(id: string, pinned: boolean): Promise<Discussion | null> {
-  return perform((rpc) => rpc.call('discussions.setPinned', { id, pinned }))
+export async function setDiscussionPinned(id: string, pinned: boolean): Promise<Discussion | null> {
+  const result = await perform((rpc) => rpc.call('discussions.setPinned', { id, pinned }))
+  if (result && !pinned) removePinnedConversationOrder(id)
+  return result
 }
 
 export function archiveDiscussion(id: string, archived: boolean): Promise<Discussion | null> {

@@ -30,6 +30,17 @@ it('preserves the pinned agents and their order after restarting', async () => {
   expect(usePreferences.getState().pinnedAgentIds).toEqual(ids)
 })
 
+it('defaults conversation sort to default and preserves pinned conversation order after restarting', async () => {
+  const ids = ['22222222-2222-4222-8222-222222222222', '11111111-1111-4111-8111-111111111111']
+  const { removePinnedConversationOrder, setPreference, usePreferences } = await import('./preferences')
+  expect(usePreferences.getState().conversationSort).toBe('default')
+  setPreference('pinnedConversationOrder', ids)
+  removePinnedConversationOrder(ids[0])
+  vi.resetModules()
+  const restarted = await import('./preferences')
+  expect(restarted.usePreferences.getState().pinnedConversationOrder).toEqual([ids[1]])
+})
+
 it('remembers the release already introduced after restarting', async () => {
   const { setPreference } = await import('./preferences')
   setPreference('releaseNotesVersion', '0.22.0-beta.3')

@@ -112,4 +112,48 @@ describe('conversations and group chats in the sidebar', () => {
     expect(old).not.toContain('在用的群聊')
     expect(old).not.toContain('仅群聊')
   })
+
+  it('renders compact pinnable rows in project order and skips pin toggles on archived rows', () => {
+    const rpc = useCore.getState().rpc
+    if (rpc) useCore.setState({ rpc: { ...rpc, features: ['discussions', 'discussion-archive', 'conversation-archive', 'conversation-pin'] } })
+    const projectPaths = ['/code/beta']
+    const pinnedFirst = { ...chat(1, '置顶甲', null), projectPaths, pinnedAt: 1, updatedAt: 100 }
+    const pinnedSecond = { ...chat(2, '置顶乙', null), projectPaths, pinnedAt: 2, updatedAt: 10 }
+    const normal = { ...chat(3, '普通会话', null), projectPaths, updatedAt: 200 }
+    const archived = chat(4, '已归档会话', 5)
+    const other = { ...chat(5, '另一个项目的会话', null), projectPaths: ['/code/alpha'] }
+    useCore.setState({
+      conversations: Object.fromEntries([pinnedFirst, pinnedSecond, normal, archived, other].map((chat) => [chat.id, chat])),
+      discussions: {}
+    })
+    usePreferences.setState({ showArchivedConversations: true, pinnedConversationOrder: [pinnedSecond.id, pinnedFirst.id] })
+    const html = renderToStaticMarkup(createElement(ConversationList))
+    expect(html).not.toContain('已置顶')
+    expect(html.indexOf('另一个项目的会话')).toBeLessThan(html.indexOf('aria-label="beta"'))
+    expect(html.indexOf('置顶乙')).toBeLessThan(html.indexOf('置顶甲'))
+    expect(html.indexOf('置顶甲')).toBeLessThan(html.indexOf('普通会话'))
+    const projectSection = html.slice(html.indexOf('aria-label="beta"'), html.indexOf('conversation-archive'))
+    expect(projectSection).toContain('置顶乙')
+    expect(projectSection).not.toMatch(/agent-status-mark|task-row-meta|conversation-trailing/)
+    expect(html).toContain('class="icon-button conversation-row-pin" data-pinned="true" aria-pressed="true" aria-label="取消置顶"')
+    expect(html).toContain('class="icon-button conversation-row-pin" aria-pressed="false" aria-label="置顶"')
+    const archivedSection = html.slice(html.indexOf('conversation-archive'))
+    expect(archivedSection).toContain('已归档会话')
+    expect(archivedSection).not.toContain('conversation-row-pin')
+  })
+
+  it('defaults to finished-unread before running before recent activity', () => {
+    const idleRecent = { ...chat(1, '最近空闲', null), sessionId: 's', chat: { turn: 'idle' as const }, updatedAt: 300 }
+    const running = { ...chat(2, '运行中', null), sessionId: 's', chat: { turn: 'running' as const }, updatedAt: 200 }
+    const unread = { ...chat(3, '完成未读', null), sessionId: 's', chat: { turn: 'idle' as const }, updatedAt: 100 }
+    useCore.setState({
+      conversations: { [idleRecent.id]: idleRecent, [running.id]: running, [unread.id]: unread },
+      discussions: {},
+      unseen: { [unread.id]: true }
+    })
+    usePreferences.setState({ conversationSort: 'default', conversationGroup: 'none' })
+    const html = renderToStaticMarkup(createElement(ConversationList))
+    expect(html.indexOf('完成未读')).toBeLessThan(html.indexOf('运行中'))
+    expect(html.indexOf('运行中')).toBeLessThan(html.indexOf('最近空闲'))
+  })
 })

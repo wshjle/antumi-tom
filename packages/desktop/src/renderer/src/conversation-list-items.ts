@@ -1,4 +1,4 @@
-import { AGENT_KINDS, type AgentKind, type Conversation, type Discussion, type Task } from '@antumi/protocol'
+import { AGENT_KINDS, type AgentKind, type Conversation, type Discussion, type SquadRun, type Task } from '@antumi/protocol'
 import { getLocale, t } from './i18n'
 import { agentLabel } from './labels'
 import { conversationState, delegationNeedsInput } from './conversation-state'
@@ -8,6 +8,12 @@ import type { Preferences } from './preferences'
 type GroupBy = Preferences['conversationGroup']
 type SortBy = Preferences['conversationSort']
 export type ConversationKinds = Preferences['conversationKinds']
+
+export type SortContext = {
+  unseen?: Readonly<Record<string, true>>
+  squadRuns?: Readonly<Record<string, SquadRun>>
+  pinnedOrder?: readonly string[]
+}
 
 // What the sidebar's conversation list holds: conversations, group chats and started tasks side by
 // side. Each keeps its own kind, so what is done to a row goes to the right one. A task's row is
@@ -52,6 +58,7 @@ function fields(item: ListItem): Pick<Conversation, 'title' | 'projectPaths' | '
 
 export const itemTitle = (item: ListItem) => fields(item).title
 export const itemArchived = (item: ListItem) => fields(item).archivedAt !== null
+export const itemPinned = (item: ListItem) => fields(item).pinnedAt !== null
 
 // A group chat is going while a round is out or a member is at it; a conversation or a task, while
 // its agent runs.
@@ -59,6 +66,23 @@ export function itemRunning(item: ListItem): boolean {
   if (item.kind !== 'discussion') return Boolean(item.conversation.sessionId)
   const { state, members } = item.discussion
   return state === 'running' || state === 'pausing' || members.some((member) => member.status !== 'idle')
+}
+
+function latestSquadRunState(taskId: string, squadRuns: Readonly<Record<string, SquadRun>> | undefined): SquadRun['state'] | null {
+  if (!squadRuns) return null
+  let latest: SquadRun | null = null
+  for (const run of Object.values(squadRuns)) {
+    if (run.taskId === taskId && (!latest || run.createdAt > latest.createdAt)) latest = run
+  }
+  return latest?.state ?? null
+}
+
+// True while the row has active work right now (distinct from an idle warm session).
+export function itemActive(item: ListItem, squadRuns?: Readonly<Record<string, SquadRun>>): boolean {
+  if (item.kind === 'discussion') return itemRunning(item)
+  if (item.kind === 'task' && item.task.squadId && latestSquadRunState(item.task.id, squadRuns) === 'running') return true
+  const state = conversationState(item.conversation)
+  return state.running || delegationNeedsInput(item.conversation)
 }
 
 const KIND_SHOWN: Record<Exclude<ConversationKinds, 'all'>, ListItem['kind']> = { conversations: 'conversation', discussions: 'discussion', tasks: 'task' }
@@ -91,14 +115,44 @@ export function groupActivity(items: readonly ListItem[], unseen: Readonly<Recor
   return counts
 }
 
-const COMPARE: Record<SortBy, (a: ListItem, b: ListItem) => number> = {
-  recent: (a, b) => fields(b).updatedAt - fields(a).updatedAt,
-  created: (a, b) => fields(b).createdAt - fields(a).createdAt,
-  title: (a, b) => fields(a).title.localeCompare(fields(b).title, getLocale())
+// Default order puts finished unread replies first, then active work, then everything else by recency.
+function defaultRank(item: ListItem, context?: SortContext): 0 | 1 | 2 {
+  if (itemActive(item, context?.squadRuns)) return 1
+  const chat = itemConversation(item)
+  if (chat && context?.unseen?.[chat.id]) return 0
+  return 2
 }
 
-export function sortItems(items: readonly ListItem[], sort: SortBy): ListItem[] {
-  return [...items].sort(COMPARE[sort])
+export function sortItems(items: readonly ListItem[], sort: SortBy, context?: SortContext): ListItem[] {
+  const compare: (a: ListItem, b: ListItem) => number =
+    sort === 'default' ? (a, b) => defaultRank(a, context) - defaultRank(b, context) || fields(b).updatedAt - fields(a).updatedAt
+      : sort === 'recent' ? (a, b) => fields(b).updatedAt - fields(a).updatedAt
+      : sort === 'created' ? (a, b) => fields(b).createdAt - fields(a).createdAt
+      : (a, b) => fields(a).title.localeCompare(fields(b).title, getLocale())
+  return [...items].sort(compare)
+}
+
+export function sortPinnedItems(items: readonly ListItem[], pinnedOrder: readonly string[] = []): ListItem[] {
+  if (pinnedOrder.length === 0) return [...items]
+  const indexOf = new Map(pinnedOrder.map((id, index) => [id, index]))
+  // Newly pinned items land at the top in their natural order; dragged ones stay where placed.
+  return [...items].sort((a, b) => {
+    const ai = indexOf.get(a.id)
+    const bi = indexOf.get(b.id)
+    if (ai !== undefined && bi !== undefined) return ai - bi
+    if (ai !== undefined) return 1
+    if (bi !== undefined) return -1
+    return 0
+  })
+}
+
+export function reorderPinnedIds(ids: readonly string[], draggedId: string, targetId: string, position: 'before' | 'after'): string[] {
+  if (draggedId === targetId || !ids.includes(draggedId) || !ids.includes(targetId)) return [...ids]
+  const without = ids.filter((id) => id !== draggedId)
+  const at = without.indexOf(targetId)
+  if (at < 0) return [...ids]
+  without.splice(position === 'before' ? at : at + 1, 0, draggedId)
+  return without
 }
 
 function primaryProject(item: ListItem): string | undefined {
@@ -125,11 +179,11 @@ export function groupOf(item: ListItem, by: Exclude<GroupBy, 'none'>): { label: 
 // `agent`: the agent an agent's group stands for, whose mark its heading carries for its rows.
 export type ItemGroup = { key: string; label: string | null; rank: number; items: ListItem[]; project?: string; agent?: AgentKind; discussions?: true }
 
-// Pinned ones come first, in a group of their own, whatever the grouping.
-export function arrangeItems(items: readonly ListItem[], by: GroupBy, sort: SortBy): ItemGroup[] {
-  const sorted = sortItems(items, sort)
-  const pinned = sorted.filter((item) => fields(item).pinnedAt != null)
-  const rest = sorted.filter((item) => fields(item).pinnedAt == null)
+// Project folders keep their pinned rows at the top. Other views have a pinned group.
+export function arrangeItems(items: readonly ListItem[], by: GroupBy, sort: SortBy, context?: SortContext): ItemGroup[] {
+  const sorted = sortItems(items, sort, context)
+  const pinned = by === 'project' ? [] : sortPinnedItems(sorted.filter(itemPinned), context?.pinnedOrder)
+  const rest = by === 'project' ? sorted : sorted.filter((item) => !itemPinned(item))
   const top: ItemGroup[] = pinned.length > 0 ? [{ key: 'pinned', label: t('ConversationList.pinned'), rank: -1, items: pinned }] : []
   if (by === 'none') return rest.length > 0 ? [...top, { key: 'all', label: null, rank: 0, items: rest }] : top
   const groups = new Map<string, ItemGroup>()
@@ -141,6 +195,13 @@ export function arrangeItems(items: readonly ListItem[], by: GroupBy, sort: Sort
     const group = groups.get(key) ?? { key, label, rank, items: [], ...(project ? { project } : {}), ...mark }
     group.items.push(item)
     groups.set(key, group)
+  }
+  if (by === 'project') {
+    for (const group of groups.values()) {
+      const pinned = group.items.filter(itemPinned)
+      if (pinned.length === 0) continue
+      group.items = [...sortPinnedItems(pinned, context?.pinnedOrder), ...group.items.filter((item) => !itemPinned(item))]
+    }
   }
   return [...top, ...[...groups.values()].sort((a, b) => a.rank - b.rank || (a.label ?? '').localeCompare(b.label ?? '', getLocale()))]
 }

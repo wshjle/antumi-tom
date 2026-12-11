@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { Conversation, Discussion, Task } from '@antumi/protocol'
-import { arrangeItems, conversationItem, discussionItem, GROUP_LIMIT, groupActivity, groupOf, itemArchived, itemConversation, itemMatches, itemRunning, itemShown, shownRows, taskItem } from './conversation-list-items'
+import { Conversation, Discussion, Squad, SquadRun, Task } from '@antumi/protocol'
+import { arrangeItems, conversationItem, discussionItem, GROUP_LIMIT, groupActivity, groupOf, itemArchived, itemConversation, itemMatches, itemRunning, itemShown, reorderPinnedIds, shownRows, sortItems, sortPinnedItems, taskItem } from './conversation-list-items'
 
 const id = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`
 const chat = (n: number, patch: Partial<Conversation> = {}) => conversationItem(Conversation.parse({
@@ -84,6 +84,26 @@ describe('conversation list items', () => {
     expect(groups.at(-1)?.discussions).toBe(true)
   })
 
+  it('places pins at the top of their own project, including imported checkouts and projectless rows', () => {
+    const source = '/code/alpha'
+    const beta = '/code/beta'
+    const items = [
+      chat(1, { projectPaths: [source], updatedAt: 90 }),
+      chat(2, { projectPaths: ['/worktrees/ww-one'], projectGroupPath: source, pinnedAt: 1, updatedAt: 40 }),
+      group(3, { projectPaths: [source], pinnedAt: 2, updatedAt: 30 }),
+      chat(4, { projectPaths: [beta], updatedAt: 80 }),
+      task(5, { repos: [repo(beta)] }, { pinnedAt: 3 }),
+      chat(6, { updatedAt: 70 }),
+      chat(7, { pinnedAt: 4 })
+    ]
+    const groups = arrangeItems(items, 'project', 'recent', { pinnedOrder: [id(5), id(3), id(7), id(2)] })
+    expect(groups.map(({ project, items }) => [project, items.map(({ id }) => id)])).toEqual([
+      [source, [id(3), id(2), id(1)]],
+      [beta, [id(5), id(4)]],
+      [undefined, [id(7), id(6)]]
+    ])
+  })
+
   it('sorts both kinds together, pinned ones first in the chosen order', () => {
     const groups = arrangeItems([chat(1), group(2), chat(3, { pinnedAt: 1 }), group(4, { pinnedAt: 9 }), chat(5, { pinnedAt: 5 })], 'none', 'recent')
     expect(groups.map((each) => each.items.map((item) => item.id))).toEqual([[id(5), id(4), id(3)], [id(2), id(1)]])
@@ -148,5 +168,40 @@ describe('conversation list items', () => {
     expect(shownRows(items, null).map((each) => each.id)).toEqual(items.slice(0, GROUP_LIMIT).map((each) => each.id))
     expect(shownRows(items, 'c8').map((each) => each.id)).toEqual([...items.slice(0, GROUP_LIMIT).map((each) => each.id), 'c8'])
     expect(shownRows(items, null, GROUP_LIMIT + 2)).toHaveLength(GROUP_LIMIT + 2)
+  })
+
+  it('orders by finished-unread, then running, then recency in default sort', () => {
+    const unreadOld = chat(1, { sessionId: 's', chat: { turn: 'idle' }, updatedAt: 10 })
+    const unreadNew = chat(2, { updatedAt: 40 })
+    const runningOld = chat(3, { sessionId: 's', chat: { turn: 'running' }, updatedAt: 20 })
+    const runningWithStaleUnread = chat(4, { sessionId: 's', chat: { turn: 'running' }, updatedAt: 50 })
+    const runningGroup = group(5, { state: 'running', updatedAt: 35 })
+    const warmIdle = chat(6, { sessionId: 's', chat: { turn: 'idle' }, updatedAt: 100 })
+    const olderIdle = chat(7, { updatedAt: 60 })
+    const squad = Squad.parse({ id: id(900), name: 'Team', leaderId: id(902), archivedAt: null, createdAt: 0, updatedAt: 0, members: [{ id: id(902), name: 'Lead', agent: 'claude', capability: 'readOnly' }, { id: id(903), name: 'Dev', agent: 'codex', capability: 'develop' }] })
+    const squadTask = task(8, { squadId: squad.id, updatedAt: 25 }, { updatedAt: 25 })
+    const squadRun = SquadRun.parse({
+      id: id(901), taskId: id(8), squad, leaderConversationId: id(508),
+      state: 'running', permissionMode: 'ask', allowBypass: false, summary: null, works: [], createdAt: 1, updatedAt: 1
+    })
+    const ordered = sortItems(
+      [olderIdle, warmIdle, runningOld, unreadOld, squadTask, runningGroup, runningWithStaleUnread, unreadNew],
+      'default',
+      { unseen: { [id(1)]: true, [id(2)]: true, [id(4)]: true }, squadRuns: { [squadRun.id]: squadRun } }
+    )
+    expect(ordered.map((each) => each.id)).toEqual([id(2), id(1), id(4), id(5), id(8), id(3), id(6), id(7)])
+  })
+
+  it('keeps dragged pinned order across later updates and puts newly pinned items at the top', () => {
+    const a = chat(1, { pinnedAt: 1, updatedAt: 100 })
+    const b = chat(2, { pinnedAt: 2, updatedAt: 50 })
+    const c = chat(3, { pinnedAt: 3, updatedAt: 10 })
+    const fresh = chat(4, { pinnedAt: 4, updatedAt: 5 })
+    const groups = arrangeItems([a, b, c, fresh], 'none', 'default', { unseen: { [id(1)]: true }, pinnedOrder: [id(3), id(1), id(2)] })
+    expect(groups[0]?.items.map((each) => each.id)).toEqual([id(4), id(3), id(1), id(2)])
+    expect(sortPinnedItems([a, b, c], [id(2), id(3), id(1)]).map((each) => each.id)).toEqual([id(2), id(3), id(1)])
+    expect(reorderPinnedIds([id(1), id(2), id(3)], id(3), id(1), 'before')).toEqual([id(3), id(1), id(2)])
+    expect(reorderPinnedIds([id(1), id(2), id(3)], id(1), id(2), 'after')).toEqual([id(2), id(1), id(3)])
+    expect(reorderPinnedIds([id(1), id(2), id(3)], id(2), id(2), 'before')).toEqual([id(1), id(2), id(3)])
   })
 })

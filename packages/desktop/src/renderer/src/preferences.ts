@@ -17,7 +17,7 @@ export const MIN_FILE_TREE_WIDTH = 120
 export const MAX_FILE_TREE_WIDTH = 600
 export const DEFAULT_FILE_TREE_WIDTH = 220
 export const CONVERSATION_GROUPS = ['none', 'project', 'agent', 'status'] as const
-export const CONVERSATION_SORTS = ['recent', 'created', 'title'] as const
+export const CONVERSATION_SORTS = ['default', 'recent', 'created', 'title'] as const
 export const CONVERSATION_DENSITIES = ['comfortable', 'compact'] as const
 export const CONVERSATION_KINDS = ['all', 'conversations', 'discussions', 'tasks'] as const
 export const TASK_SORTS = ['recent', 'created', 'title'] as const
@@ -171,7 +171,9 @@ const Preferences = z.object({
   pinnedAgentIds: z.array(z.string().uuid()).catch([]),
   // Conversation groups folded in the sidebar, by grouping and group ("project:group:antumi").
   foldedConversationGroups: z.array(z.string()).catch([]),
-  conversationSort: z.enum(CONVERSATION_SORTS).catch('recent'),
+  conversationSort: z.enum(CONVERSATION_SORTS).catch('default'),
+  // Pinned list items (conversations, group chats, tasks) in the order the user dragged them.
+  pinnedConversationOrder: z.array(z.string()).catch([]),
   // Compact, a conversation's row is its title alone; the rest is in the details its row shows on hover.
   projectRowStyle: z.enum(['simple', 'icons']).catch('simple'),
   conversationDensity: z.enum(CONVERSATION_DENSITIES).catch('comfortable'),
@@ -318,4 +320,12 @@ usePreferences.subscribe((preferences, previous) => {
 export function setPreference<K extends keyof Preferences>(key: K, value: Preferences[K]): void {
   if (key === 'island') islandChosen = true
   usePreferences.setState({ [key]: value })
+}
+
+export function removePinnedConversationOrder(...ids: (string | null | undefined)[]): void {
+  const drop = new Set(ids.filter((id): id is string => Boolean(id)))
+  if (drop.size === 0) return
+  const current = usePreferences.getState().pinnedConversationOrder
+  const next = current.filter((id) => !drop.has(id))
+  if (next.length !== current.length) setPreference('pinnedConversationOrder', next)
 }

@@ -4609,6 +4609,10 @@ export const MESSAGES = {
     "zh": "运行状态",
     "en": "Run status"
   },
+  "ConversationList.defaultSort": {
+    "zh": "默认排序",
+    "en": "Default"
+  },
   "ConversationList.recentActivity": {
     "zh": "最近活动",
     "en": "Recent activity"

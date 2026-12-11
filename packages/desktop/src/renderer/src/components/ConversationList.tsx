@@ -4,8 +4,8 @@ import { livePullRequests, usePullRequests } from '../pull-requests'
 import { localized, t, tr } from '../i18n'
 import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react'
 import { sourceLabel, type Conversation, type ConversationSearchHit, type Discussion, type Task } from '@antumi/protocol'
-import { openBeside, selectConversation, selectDiscussion, selectTask, useCore, useDiscussionsSupported, useSplitPanes, useTaskRowsSupported } from '../core-store'
-import { arrangeItems, conversationItem, discussionItem, GROUP_LIMIT, itemArchived, itemConversation, itemMatches, itemShown, itemTitle, shownRows, sortItems, taskItem, type ItemGroup, type ListItem } from '../conversation-list-items'
+import { openBeside, selectConversation, selectDiscussion, selectTask, useConversationPinSupported, useCore, useDiscussionsSupported, useSplitPanes, useTaskRowsSupported } from '../core-store'
+import { arrangeItems, conversationItem, discussionItem, GROUP_LIMIT, itemArchived, itemConversation, itemMatches, itemPinned, itemShown, itemTitle, reorderPinnedIds, shownRows, sortItems, taskItem, type ItemGroup, type ListItem } from '../conversation-list-items'
 import { isListedConversation } from '../search-palette'
 import { requestChatFind } from '../chat-find-requests'
 import { attentionSummaryMode } from '../attention-summaries'
@@ -13,15 +13,15 @@ import { saveTaskText } from '../unsaved-edits'
 import { STATUS_LABEL } from '../labels'
 import { StatusIcon } from './StatusIcon'
 import { TaskContextMenu } from './TaskActions'
-import { discussionProgress, renameDiscussion } from '../discussions'
+import { discussionProgress, renameDiscussion, setDiscussionPinned } from '../discussions'
 import { DiscussionContextMenu, DiscussionMark, DiscussionMarks } from './DiscussionActions'
 import { canSplit } from '../conversation-split'
-import { endConversationDrag, startConversationDrag } from '../conversation-drag'
+import { draggedPinnedItem, endConversationDrag, PINNED_DRAG_TYPE, startConversationDrag } from '../conversation-drag'
 import { hasPrimaryModifier } from '../shortcut-keys'
 import { conversationGlyph, conversationState, timeAgo } from '../conversation-state'
 import { agentLabel } from '../labels'
 import { CONVERSATION_DENSITIES, CONVERSATION_GROUPS, CONVERSATION_KINDS, CONVERSATION_SORTS, MAX_PROJECT_NAME, setPreference, usePreferences, type Preferences } from '../preferences'
-import { beginHandoff, ConversationContextMenu, newConversation, newConversationInProject, renameConversation } from './ConversationActions'
+import { beginHandoff, ConversationContextMenu, newConversation, newConversationInProject, pinConversation, renameConversation } from './ConversationActions'
 import { ConversationMark } from './ConversationStatus'
 import { ConversationGroupActivity } from './ConversationGroupActivity'
 import { ConversationPeek, DiscussionPeek, useConversationPeek } from './ConversationPeek'
@@ -42,7 +42,7 @@ type Density = Preferences['conversationDensity']
 type Kinds = Preferences['conversationKinds']
 
 const GROUP_LABEL: Record<GroupBy, string> = localized(() => ({ none: t('ConversationList.noGrouping'), project: t('ChatMentionMenu.project'), agent: t('ConversationList.agent'), status: t('ConversationList.runStatus') }))
-const SORT_LABEL: Record<SortBy, string> = localized(() => ({ recent: t('ConversationList.recentActivity'), created: t('ConversationList.created'), title: t('ConversationList.title') }))
+const SORT_LABEL: Record<SortBy, string> = localized(() => ({ default: t('ConversationList.defaultSort'), recent: t('ConversationList.recentActivity'), created: t('ConversationList.created'), title: t('ConversationList.title') }))
 const DENSITY_LABEL: Record<Density, string> = localized(() => ({ comfortable: t('ConversationList.comfortable'), compact: t('ConversationList.compact') }))
 const KINDS_LABEL: Record<Kinds, string> = localized(() => ({ all: t('ConversationList.kindsAll'), conversations: t('ConversationList.kindsConversations'), discussions: t('ConversationList.kindsDiscussions'), tasks: t('ConversationList.kindsTasks') }))
 
@@ -302,11 +302,15 @@ export function ConversationList() {
     return panes ? 'other' : 'right'
   }
   const section = useCore((s) => s.section)
+  const unseen = useCore((s) => s.unseen)
+  const squadRuns = useCore((s) => s.squadRuns)
   const groupBy = usePreferences((p) => p.conversationGroup)
   const sortBy = usePreferences((p) => p.conversationSort)
+  const pinnedOrder = usePreferences((p) => p.pinnedConversationOrder)
   // Group chats are listed beside conversations where core runs them, and started tasks where core
   // sends their chats; the view menu can keep to one kind.
   const discussionsSupported = useDiscussionsSupported()
+  const conversationPinSupported = useConversationPinSupported()
   const tasksListed = useCore((s) => (s.rpc ? attentionSummaryMode(s.rpc) === 'complete' : false))
   const taskRowsSupported = useTaskRowsSupported()
   const kindChoices: readonly Kinds[] = CONVERSATION_KINDS.filter((kind) => (kind !== 'discussions' || discussionsSupported) && (kind !== 'tasks' || tasksListed))
@@ -326,7 +330,7 @@ export function ConversationList() {
   // Archived ones are out of the list unless asked for in the view menu, then in a group of their
   // own at the end; a search finds them either way.
   const all = free.filter((item) => !itemArchived(item))
-  const archivedAll = sortItems(free.filter(itemArchived), sortBy)
+  const archivedAll = sortItems(free.filter(itemArchived), sortBy, { unseen, squadRuns })
   const showArchived = usePreferences((p) => p.showArchivedConversations)
   const [archivedOpen, setArchivedOpen] = useState(true)
   // Null while the search box is closed. Groups left empty by a search drop out.
@@ -340,7 +344,7 @@ export function ConversationList() {
   const snippetOf = (item: ListItem) => hits?.get(itemConversation(item)?.id ?? '')?.snippet
   const found = (item: ListItem) => itemMatches(item, needle) || snippetOf(item) !== undefined
   const visible = searching ? all.filter(found) : all
-  const groups = arrangeItems(visible, groupBy, sortBy)
+  const groups = arrangeItems(visible, groupBy, sortBy, { unseen, squadRuns, pinnedOrder })
   const archived = searching ? archivedAll.filter(found) : showArchived ? archivedAll : []
   // The open one, a conversation, a group chat or a task, stays in sight in its group.
   const current = section === 'conversations' ? selected : section === 'discussions' ? selectedDiscussion : section === 'tasks' ? selectedTask : null
@@ -379,10 +383,17 @@ export function ConversationList() {
   const [projectMenu, setProjectMenu] = useState<{ path: string; at: MenuPoint } | null>(null)
   const closeProjectMenu = useCallback(() => setProjectMenu(null), [])
   const [renamingProject, setRenamingProject] = useState<string | null>(null)
+  const [draggingPinnedId, setDraggingPinnedId] = useState<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' } | null>(null)
+  const clearPinnedDrag = useCallback(() => {
+    setDraggingPinnedId(null)
+    setDropTarget(null)
+    endConversationDrag()
+  }, [])
   const menuItem = menu ? byId.get(menu.id) : undefined
   const density = usePreferences((p) => p.conversationDensity)
   const { peek, rowProps } = useConversationPeek()
-  const peekable = peek && !menu && !renamingId ? peek : null
+  const peekable = peek && !menu && !renamingId && !draggingPinnedId ? peek : null
   const peekedItem = peekable ? byId.get(peekable.id) : undefined
   // A task's row peeks at its chat, which is what the row's activity is about.
   const peeked = peekedItem && peekedItem.kind !== 'discussion' ? peekedItem.conversation : undefined
@@ -392,9 +403,8 @@ export function ConversationList() {
     setMenu({ id, at: menuPoint(event) })
   }
 
-  const unseen = useCore((s) => s.unseen)
   const projectStyle = usePreferences((p) => p.projectRowStyle)
-  const row = (item: ListItem, heading: GroupBy = 'none') => {
+  const row = (item: ListItem, heading: GroupBy = 'none', pinnedIds: readonly string[] = []) => {
     const { id } = item
     const project = heading === 'project'
     const simple = project && projectStyle === 'simple'
@@ -402,6 +412,9 @@ export function ConversationList() {
     const hit = searching && chat ? hits?.get(chat.id) : undefined
     const title = itemTitle(item)
     const editing = renamingId === id
+    const archived = itemArchived(item)
+    const pinned = itemPinned(item)
+    const pinnable = !archived && (item.kind === 'discussion' ? true : item.kind === 'task' ? conversationPinSupported && taskRowsSupported : conversationPinSupported && !item.conversation.taskId)
     const mark = simple ? null : item.kind === 'conversation' ? <ConversationMark conversation={item.conversation} />
       : item.kind === 'task' ? <TaskMark task={item.task} conversation={item.conversation} /> : <DiscussionMark discussion={item.discussion} />
     const meta = project ? null : <span className="task-row-meta" data-source={item.kind === 'conversation' && Boolean(item.conversation.source) || undefined}>
@@ -420,7 +433,7 @@ export function ConversationList() {
         : <span className="task-row-title">{title}</span>}
       {!editing && !simple && item.kind !== 'discussion' && <SourceCommentBadge target={{ kind: item.kind, id }} />}
     </span>
-    if (editing) return <li key={id}><div className="task-row conversation-row" data-renaming>{mark}{titleContent}{meta}</div></li>
+    if (editing) return <li key={id} className="conversation-row-item"><div className="task-row conversation-row" data-renaming>{mark}{titleContent}{meta}</div></li>
     const select = (event: MouseEvent<HTMLElement>) => {
       if (chat && hit) requestChatFind(chat.id, needle, hit.message)
       if (item.kind === 'task') selectTask(id, 'chat')
@@ -428,7 +441,49 @@ export function ConversationList() {
       else if (hasPrimaryModifier(event) && splitWith(item.conversation)) openBeside(id)
       else selectConversation(id)
     }
-    return <li key={id}><button
+    const togglePin = () => {
+      if (item.kind === 'discussion') void setDiscussionPinned(id, !pinned)
+      else void pinConversation(item.conversation.id, !pinned)
+    }
+    const splitDraggable = item.kind === 'conversation' && canSplit(item.conversation)
+    const pinDraggable = pinned && !searching && pinnedIds.length > 1
+    const pinnedDropProps = pinDraggable ? {
+      'data-dragging': draggingPinnedId === id || undefined,
+      'data-drop-position': dropTarget?.id === id ? dropTarget.position : undefined,
+      onDragOver: (event: DragEvent<HTMLLIElement>) => {
+        const dragged = draggedPinnedItem()
+        if (!dragged || !pinnedIds.includes(dragged)) return
+        if (dragged === id) {
+          if (dropTarget !== null) setDropTarget(null)
+          return
+        }
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'move'
+        const rect = event.currentTarget.getBoundingClientRect()
+        const position: 'before' | 'after' = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+        setDropTarget((current) => (current?.id === id && current.position === position ? current : { id, position }))
+      },
+      onDragLeave: (event: DragEvent<HTMLLIElement>) => {
+        if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) {
+          setDropTarget((current) => (current?.id === id ? null : current))
+        }
+      },
+      onDrop: (event: DragEvent<HTMLLIElement>) => {
+        const dragged = event.dataTransfer.getData(PINNED_DRAG_TYPE) || draggedPinnedItem()
+        if (!dragged || dragged === id || !pinnedIds.includes(dragged)) {
+          clearPinnedDrag()
+          return
+        }
+        event.preventDefault()
+        const rect = event.currentTarget.getBoundingClientRect()
+        const position: 'before' | 'after' = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+        const otherPins = pinnedOrder.filter((id) => !pinnedIds.includes(id))
+        setPreference('pinnedConversationOrder', [...otherPins, ...reorderPinnedIds(pinnedIds, dragged, id, position)])
+        clearPinnedDrag()
+      }
+    } : {}
+    const pinLabel = pinned ? t('ConversationActions.unpin') : t('ConversationActions.pin')
+    return <li key={id} className="conversation-row-item" {...pinnedDropProps}><button
       type="button"
       className="task-row conversation-row"
       data-glyph={simple && chat ? conversationGlyph(chat, Boolean(unseen[chat.id])) : undefined}
@@ -439,10 +494,13 @@ export function ConversationList() {
       aria-current={current === id}
       title={project ? hit?.snippet ?? title : undefined}
       {...rowProps(id)}
-      {...(item.kind === 'conversation' && {
-        draggable: canSplit(item.conversation),
-        onDragStart: (event: DragEvent) => startConversationDrag(event.dataTransfer, id),
-        onDragEnd: endConversationDrag
+      {...((splitDraggable || pinDraggable) && {
+        draggable: true,
+        onDragStart: (event: DragEvent) => {
+          startConversationDrag(event.dataTransfer, id, { split: splitDraggable, pinned: pinDraggable })
+          if (pinDraggable) setDraggingPinnedId(id)
+        },
+        onDragEnd: clearPinnedDrag
       })}
       onClick={select}
       onContextMenu={openMenu(id)}
@@ -458,7 +516,15 @@ export function ConversationList() {
         </span>}
       {meta}
       {!project && hit?.snippet && <span className="conversation-snippet"><Highlighted text={hit.snippet} query={needle} /></span>}
-    </button></li>
+    </button>{pinnable && <button
+      type="button"
+      className="icon-button conversation-row-pin"
+      data-pinned={pinned || undefined}
+      aria-pressed={pinned}
+      aria-label={pinLabel}
+      title={pinLabel}
+      onClick={togglePin}
+    ><PinIcon /></button>}</li>
   }
 
   return (
@@ -507,7 +573,9 @@ export function ConversationList() {
           if (group.label === null) return <ul key={group.key}>{group.items.map((item) => row(item))}</ul>
           const mark = groupMark(group, groupBy)
           const isFolded = !searching && wasFolded(group)
-          return <section key={group.key} className="conversation-group" data-project-style={groupBy === 'project' && group.key !== 'pinned' ? projectStyle : undefined} data-tree={mark ? '' : undefined} aria-label={group.label}>
+          const pinnedGroup = group.key === 'pinned'
+          const pinnedIds = group.items.filter(itemPinned).map((item) => item.id)
+          return <section key={group.key} className="conversation-group" data-project-style={groupBy === 'project' ? projectStyle : undefined} data-tree={mark ? '' : undefined} aria-label={group.label}>
             <h3 className="conversation-group-title">
               {group.project && renamingProject === group.project
                 ? <TitleEditor title={projectName(group.project)} label={t('ConversationList.projectName')} maxLength={MAX_PROJECT_NAME} onSave={(name) => group.project && renameProject(group.project, name)} onDone={() => setRenamingProject(null)} />
@@ -540,7 +608,7 @@ export function ConversationList() {
               )}
             </h3>
             {!isFolded && <ul>
-              {shownRows(group.items, current, limitOf(group.key)).map((item) => row(item, group.key === 'pinned' ? 'none' : groupBy))}
+              {shownRows(group.items, current, limitOf(group.key)).map((item) => row(item, pinnedGroup ? 'none' : groupBy, pinnedIds))}
               {!searching && group.items.length > GROUP_LIMIT && (() => {
                 const hidden = group.items.length - shownRows(group.items, current, limitOf(group.key)).length
                 const more = limitOf(group.key) > GROUP_LIMIT
