@@ -10,6 +10,7 @@ describe('fileReference', () => {
   it('reads a file name, with its line, out of inline code', () => {
     expect(fileReference('src/app.ts:42')).toEqual({ path: 'src/app.ts', line: 42 })
     expect(fileReference('greet.js')).toEqual({ path: 'greet.js', line: null })
+    expect(fileReference('charts/Report.HTM')).toEqual({ path: 'charts/Report.HTM', line: null })
     expect(fileReference('../api/ping.js')).toEqual({ path: '../api/ping.js', line: null })
     expect(fileReference('/etc/hosts')).toEqual({ path: '/etc/hosts', line: null })
   })
@@ -43,6 +44,16 @@ describe('linkTarget', () => {
   it('sends http and https links to the browser', () => {
     expect(linkTarget('https://example.com/a')).toEqual({ kind: 'web', href: 'https://example.com/a' })
     expect(linkTarget('http://localhost:5173/')).toEqual({ kind: 'web', href: 'http://localhost:5173/' })
+  })
+
+  it('keeps HTML page parameters separate from the filename and recognizes line references', () => {
+    expect(linkTarget('./ci-artifacts/lele-ui/compare.html#walk')).toEqual({ kind: 'file', path: './ci-artifacts/lele-ui/compare.html', line: null, pageSuffix: '#walk' })
+    expect(linkTarget('file:///C:/My%20Shots/%231.HTM?mode=before#root')).toEqual({ kind: 'file', path: 'C:/My Shots/#1.HTM', line: null, pageSuffix: '?mode=before#root' })
+    expect(linkTarget('index.html#L10-L20')).toEqual({ kind: 'file', path: 'index.html', line: 10 })
+    expect(linkTarget('https://example.com/a.html#item')).toEqual({ kind: 'web', href: 'https://example.com/a.html#item' })
+    expect(linkTarget('sandbox:/mnt/data/Design%20Review.html#screen-2')).toEqual({ kind: 'file', path: '/mnt/data/Design Review.html', line: null, pageSuffix: '#screen-2' })
+    expect(linkTarget('sandbox://host/page.html')).toBeNull()
+    expect(linkTarget('sandbox:relative.html')).toBeNull()
   })
 
   it('reads a path, a file URL or a relative name as a file, with the line it points at', () => {

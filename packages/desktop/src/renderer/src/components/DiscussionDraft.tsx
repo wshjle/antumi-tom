@@ -1,7 +1,7 @@
 import { useDiscussionAttachments } from './DiscussionAttachments'
 import { localized, t, tr } from '../i18n'
 import { useEffect, useRef, useState } from 'react'
-import { DEFAULT_DISCUSSION_REQUIREMENTS, MAX_DISCUSSION_MEMBERS, MAX_DISCUSSION_ROUNDS, MIN_DISCUSSION_MEMBERS, type AgentKind, type Discussion, type DiscussionFormat } from '@antumi/protocol'
+import { DEFAULT_DISCUSSION_REQUIREMENTS, MAX_DISCUSSION_MEMBERS, MAX_DISCUSSION_ROUNDS, MIN_DISCUSSION_MEMBERS, type AgentKind, type ChatPermissionMode, type Discussion, type DiscussionFormat } from '@antumi/protocol'
 import { resolveModel, useAgentCatalog } from '../agent-models'
 import { closeConversationDraft, selectDiscussion, useCore, useDiscussionFormatsSupported, useDiscussionModelProvidersSupported, useDiscussionRequirementsSupported, type DraftCarry } from '../core-store'
 import { composerDraft } from '../composer-drafts'
@@ -11,6 +11,7 @@ import { agentLabel } from '../labels'
 import { usePreferences } from '../preferences'
 import { useChatTypeface } from '../chat-typeface'
 import { useShortcutLabel } from '../keyboard-shortcuts'
+import { DiscussionPermission, useDiscussionPermissionsSupported } from './DiscussionPermission'
 import { effortLabel } from './ChatOptionsBar'
 import { ChatModelPicker, ChatPicker, modelMeta } from './ChatPicker'
 import { sendsMessage } from './ChatComposer'
@@ -25,7 +26,7 @@ import { providerFor } from '../model-provider-choice'
 import { ProviderPicker } from './ProviderPicker'
 
 // A member as picked: name is null while it follows the agent and model.
-type Draft = { key: string; agent: AgentKind; modelProvider?: string; model?: string; effort?: string; name: string | null; role: string }
+type Draft = { key: string; agent: AgentKind; permissionMode?: ChatPermissionMode; modelProvider?: string; model?: string; effort?: string; name: string | null; role: string }
 
 const ROLE_HINTS = localized(() => ([t('DiscussionDraft.supporter'), t('DiscussionDraft.opponent'), t('DiscussionDraft.focusOnSecurityAndRisk'), t('DiscussionDraft.focusOnPerformanceAndCost'), t('DiscussionDraft.critic')]))
 
@@ -43,6 +44,7 @@ function MemberRow({ member, index, agents, providersSupported, chair, author, b
   onRemove: () => void
   onChair: () => void
 }) {
+  const permissionsSupported = useDiscussionPermissionsSupported()
   const providers = useCore((state) => state.modelProviders)
   const provider = providersSupported ? providerFor(providers, member.modelProvider, member.agent) : null
   const catalog = useAgentCatalog(member.agent, true, provider, member.modelProvider)
@@ -59,7 +61,7 @@ function MemberRow({ member, index, agents, providersSupported, chair, author, b
         options={agents.map((agent) => ({ value: agent, label: agentLabel(agent), icon: <AgentIcon agent={agent} /> }))}
         onChange={(value) => {
           const agent = agents.find((each) => each === value)
-          if (agent) onChange({ ...member, agent, modelProvider: undefined, model: undefined, effort: undefined })
+          if (agent) onChange({ ...member, agent, permissionMode: undefined, modelProvider: undefined, model: undefined, effort: undefined })
         }}
       />
       {providersSupported && (
@@ -68,25 +70,31 @@ function MemberRow({ member, index, agents, providersSupported, chair, author, b
             agent={member.agent}
             value={member.modelProvider ?? null}
             disabled={busy}
-            onChange={(modelProvider) => onChange({ ...member, modelProvider: modelProvider ?? undefined, model: undefined, effort: undefined })}
+            onChange={(modelProvider) => onChange({ ...member, permissionMode: member.permissionMode === 'auto' ? undefined : member.permissionMode, modelProvider: modelProvider ?? undefined, model: undefined, effort: undefined })}
           />
         </span>
       )}
-      {!catalog && <span className="chat-options-note muted">{catalog === undefined ? t('AgentModelPicker.loadingModels') : t('ChatPicker.defaultModel')}</span>}
-      {catalog && (
-        <ChatModelPicker
-          align="start"
-          models={catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, suffix: modelMeta(each), efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))}
-          model={model?.id ?? null}
-          effort={effort ?? null}
-          disabled={busy}
-          onModel={(value) => {
-            const next = catalog.models.find((each) => each.id === value)
-            if (next) onChange({ ...member, model: next.id, effort: member.effort && next.efforts.includes(member.effort) ? member.effort : undefined })
-          }}
-          onEffort={(value) => onChange({ ...member, effort: value })}
-        />
-      )}
+      <div className="discussion-draft-model">
+        {!catalog && <span className="chat-options-note muted">{catalog === undefined ? t('AgentModelPicker.loadingModels') : t('ChatPicker.defaultModel')}</span>}
+        {catalog && (
+          <ChatModelPicker
+            align="start"
+            models={catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, suffix: modelMeta(each), efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))}
+            model={model?.id ?? null}
+            effort={effort ?? null}
+            disabled={busy}
+            onModel={(value) => {
+              const next = catalog.models.find((each) => each.id === value)
+              if (next) onChange({ ...member, permissionMode: member.permissionMode === 'auto' && !next.autoMode ? undefined : member.permissionMode, model: next.id, effort: member.effort && next.efforts.includes(member.effort) ? member.effort : undefined })
+            }}
+            onEffort={(value) => onChange({ ...member, effort: value })}
+          />
+        )}
+        {permissionsSupported && (
+          <DiscussionPermission agent={member.agent} model={model} disabled={busy} value={member.permissionMode}
+            onChange={(permissionMode) => onChange({ ...member, permissionMode })} />
+        )}
+      </div>
       <input
         className="discussion-draft-name"
         aria-label={t('DiscussionDraft.memberSNameUsedToMentionThem', { value1: index + 1 })}
@@ -157,6 +165,7 @@ export function DiscussionDraft({ from }: { from: Discussion | null }) {
   const width = usePreferences((p) => p.chatWidth)
   const typeface = useChatTypeface()
   const requirementsSupported = useDiscussionRequirementsSupported()
+  const permissionsSupported = useDiscussionPermissionsSupported()
   const providersSupported = useDiscussionModelProvidersSupported()
   // From one agent's draft: what was written, its projects, and its agent as the first member.
   const [carry] = useState(() => useCore.getState().conversationDraftCarry)
@@ -237,6 +246,7 @@ export function DiscussionDraft({ from }: { from: Discussion | null }) {
       projectPaths,
       members: members.map((member, index) => ({
         agent: member.agent,
+        ...(permissionsSupported && member.permissionMode ? { permissionMode: member.permissionMode } : {}),
         ...(providersSupported && member.modelProvider ? { modelProvider: member.modelProvider } : {}),
         ...(member.model ? { model: member.model } : {}),
         ...(member.effort ? { effort: member.effort } : {}),
@@ -306,7 +316,7 @@ export function DiscussionDraft({ from }: { from: Discussion | null }) {
                     <span />
                     <span>Agent</span>
                     {providersSupported && <span>{t('ProviderPicker.provider')}</span>}
-                    <span>{t('AgentModelPicker.model')}</span>
+                    <span>{t('AgentModelPicker.model')}{permissionsSupported && ` / ${t('ChatHandoff.permissionMode')}`}</span>
                     <span>{t('DiscussionDraft.nameForMentions')}</span>
                     <span>{t('DiscussionDraft.positionOrPerspective')}</span>
                     <span />
@@ -384,7 +394,7 @@ export function DiscussionDraft({ from }: { from: Discussion | null }) {
               />
               <div className="chat-options">
                 {attachments.picker}
-                <span className="discussion-draft-readonly" data-tooltip={t('DiscussionDraft.membersReadOnlyHint')}>{t('DiscussionDraft.membersReadOnly')}</span>
+                <span className="discussion-draft-readonly" data-tooltip={t(permissionsSupported ? 'DiscussionDraft.permissionHint' : 'DiscussionDraft.membersReadOnlyHint')}>{t(permissionsSupported ? 'DiscussionDraft.perMember' : 'DiscussionDraft.membersReadOnly')}</span>
                 {!researching && <span className="chat-options-note muted">{reviewing ? t('DiscussionDraft.revisions', { value1: rounds }) : t('DiscussionDraft.rounds_823', { value1: rounds })}</span>}
                 <span className="chat-dock-spacer" />
                 <button type="button" className="button primary discussion-draft-start" data-tooltip={startLabel} data-tooltip-side="top-end" disabled={!canStart} onClick={() => void start()}>

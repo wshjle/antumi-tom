@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { ResolvedFile } from '@antumi/protocol'
+import { isPreviewPage, type ResolvedFile } from '@antumi/protocol'
 import type { FilesSnapshot } from '../../shared/panel-window'
 import { isMarkdownPath } from './file-links'
 
@@ -18,16 +18,17 @@ export function fileScopeParams(scope: FileScope): { conversationId: string } | 
 }
 
 // `dirty`: the editor holds changes not saved to disk.
-export type FileTab = { file: ResolvedFile; line: number | null; reveal: number; scrollTop: number; scrollLeft: number; dirty: boolean; preview: boolean }
+export type FileTab = { file: ResolvedFile; line: number | null; reveal: number; scrollTop: number; scrollLeft: number; dirty: boolean; preview: boolean; pageSuffix?: string }
 // `expanded` lists the open folders of the file tree; null until the user folds one, when every project is open.
 export type FileTabs = { tabs: FileTab[]; active: string | null; wrap: boolean; tree: boolean; expanded: string[] | null }
 export const EMPTY_FILE_TABS: FileTabs = { tabs: [], active: null, wrap: true, tree: true, expanded: null }
 export const useFileTabs = create<Record<string, FileTabs>>()(() => ({}))
 
-export function openedFile(state: FileTabs, file: ResolvedFile, line: number | null): FileTabs {
+// A page link carries its URL suffix (empty for the page itself). Other ways of opening HTML show source.
+export function openedFile(state: FileTabs, file: ResolvedFile, line: number | null, pageSuffix?: string): FileTabs {
   const existing = state.tabs.find((tab) => tab.file.path === file.path)
-  const preview = line === null && (existing?.preview ?? (isMarkdownPath(file.path) || /\.svg$/i.test(file.path)))
-  const tab: FileTab = { file, line, reveal: (existing?.reveal ?? 0) + 1, scrollTop: existing?.scrollTop ?? 0, scrollLeft: existing?.scrollLeft ?? 0, dirty: existing?.dirty ?? false, preview }
+  const preview = line === null && (isPreviewPage(file.path) ? pageSuffix !== undefined : existing?.preview ?? (isMarkdownPath(file.path) || /\.svg$/i.test(file.path)))
+  const tab: FileTab = { file, line, reveal: (existing?.reveal ?? 0) + 1, scrollTop: existing?.scrollTop ?? 0, scrollLeft: existing?.scrollLeft ?? 0, dirty: existing?.dirty ?? false, preview, pageSuffix }
   return { ...state, active: file.path, tabs: existing ? state.tabs.map((each) => each.file.path === file.path ? tab : each) : [...state.tabs, tab] }
 }
 

@@ -5232,7 +5232,7 @@ export const MESSAGES = {
   "DraftModeSwitch.label": {"zh": "新建", "en": "Start"},
   "DraftModeSwitch.single": {"zh": "单人会话", "en": "One agent"},
   "DraftModeSwitch.group": {"zh": "群聊讨论", "en": "Group chat"},
-  "DraftModeSwitch.groupHint": {"zh": "几个 Agent 一起讨论，成员只读", "en": "Several agents discuss it, read-only"},
+  "DraftModeSwitch.groupHint": {"zh": "几个 Agent 一起讨论，默认只读", "en": "Several agents discuss it, read-only by default"},
   "DraftModeSwitch.issueBlocks": {"zh": "分析事项由一个 Agent 进行，先去掉上面的事项再切换", "en": "An issue is analyzed by one agent; remove it above to switch"},
   "DraftModeSwitch.profileBlocks": {"zh": "群聊成员不能用智能体，先去掉上面的智能体再切换", "en": "Group chat members can't use an agent profile; remove it above to switch"},
   "DraftModeSwitch.invite": {"zh": "＋ 邀请其他 Agent 一起讨论", "en": "＋ Invite other agents to discuss"},
@@ -5248,6 +5248,8 @@ export const MESSAGES = {
   "DiscussionAttachments.unsupported": {"zh": "无法添加 {name}，请选择图片、纯文本或 Markdown 文件", "en": "Cannot add {name}. Choose an image, plain text, or a Markdown file"},
   "DiscussionAttachments.uploading": {"zh": "正在上传文本文件…", "en": "Uploading text files…"},
   "DiscussionDraft.imagesStayBehind": {"zh": "单人会话草稿中仍保留已添加的 {count} 张图片。", "en": "The one-agent draft still has its {count} {count, plural, one {image} other {images}}."},
+  "DiscussionDraft.perMember": {"zh": "按成员授权", "en": "Per-member permissions"},
+  "DiscussionDraft.permissionHint": {"zh": "默认只读讨论。可在模型下方分别设置权限，全部放行可能允许成员直接修改文件和运行命令。", "en": "Discussions default to read-only. Choose permissions below each model. Bypass can allow edits and commands without confirmation."},
   "DiscussionDraft.membersReadOnly": {"zh": "成员只读", "en": "Read-only members"},
   "DiscussionDraft.membersReadOnlyHint": {"zh": "成员可以读所选项目的代码，不改文件、不执行计划", "en": "Members can read the projects' code but not edit files or run plans"},
   "DiscussionDraft.newGroupChat": {
@@ -5255,8 +5257,8 @@ export const MESSAGES = {
     "en": "New group chat"
   },
   "DiscussionDraft.reuseMembersProjectsAndSettingsFromEachMember": {
-    "zh": "沿用群聊「{value1}」的成员、项目和设置，各成员从头开始，不带之前的讨论。",
-    "en": "Reuse members, projects, and settings from “{value1}”. Each member starts fresh without the previous discussion."
+    "zh": "沿用群聊「{value1}」的成员、项目和设置，各成员从头开始，权限恢复默认值。",
+    "en": "Reuse members, projects, and settings from “{value1}”. Each member starts fresh with default permissions."
   },
   "DiscussionDraft.topic": {
     "zh": "主题",
@@ -5838,6 +5840,7 @@ export const MESSAGES = {
     "zh": "自动换行",
     "en": "Word wrap"
   },
+  "FileEditor.savedPagePreview": {"zh": "正在预览已保存的版本", "en": "Previewing the saved version"},
   "FileEditor.viewMode": {
     "zh": "{value1} 显示方式",
     "en": "{value1} view mode"

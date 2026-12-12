@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import {
   agentDescriptor,
+  ChatPermissionMode,
   checkAddDiscussionMember,
   checkArchiveDiscussion,
   checkDiscussionAction,
@@ -33,7 +34,7 @@ import {
 import type { AttachmentStore } from './attachment-store'
 import { FREED_ATTACHMENT_GRACE_MS, type AttachmentSweeper } from './attachment-sweep'
 import type { ConversationService } from './conversation-service'
-import { draftPrompt, holdsPosition, openingPrompt, replyPrompt, reportPrompt, researchPrompt, reviewPrompt, reviewVerdict, speakerName, revisePrompt, roundPrompt, splitPrompt, summaryPrompt, topicPrompt } from './discussion-prompt'
+import { readOnlyDiscussion, draftPrompt, holdsPosition, openingPrompt, replyPrompt, reportPrompt, researchPrompt, reviewPrompt, reviewVerdict, speakerName, revisePrompt, roundPrompt, splitPrompt, summaryPrompt, topicPrompt } from './discussion-prompt'
 import { nextResearchStep, researchAssignments } from './discussion-research'
 import { nextReviewStep, reviewLastRound } from './discussion-review'
 import { Rejection } from './rejection'
@@ -76,7 +77,7 @@ export type DiscussionEvents = {
 
 export type DiscussionDeps = {
   conversations: Pick<ConversationService,
-    'create' | 'get' | 'continue' | 'send' | 'messages' | 'chatPage' | 'replyOf' | 'interrupt' | 'respond' | 'delete' | 'stop' | 'validateStartOptions' | 'capacityAvailable' | 'setAdditionalProjects' | 'delegationReceipt' | 'supportsImageInput'>
+    'create' | 'get' | 'continue' | 'send' | 'messages' | 'chatPage' | 'replyOf' | 'interrupt' | 'respond' | 'delete' | 'stop' | 'setDiscussionPermission' | 'validateStartOptions' | 'capacityAvailable' | 'setAdditionalProjects' | 'delegationReceipt' | 'supportsImageInput'>
   attachments: AttachmentStore
   sweeper?: AttachmentSweeper
   events: DiscussionEvents
@@ -110,7 +111,7 @@ export class DiscussionService {
   private readonly db: DatabaseSync
   private readonly chains = new Map<string, Promise<unknown>>()
   // Each member's status as last announced, so a conversation's every change does not re-send the discussion.
-  private readonly statuses = new Map<string, DiscussionMemberStatus>()
+  private readonly statuses = new Map<string, { status: DiscussionMemberStatus; mode?: ChatPermissionMode }>()
 
   constructor(
     file: string,
@@ -149,7 +150,7 @@ export class DiscussionService {
   async create(fields: DiscussionCreate): Promise<Discussion> {
     const parsed = DiscussionCreate.parse(fields)
     for (const member of parsed.members) {
-      await this.deps.conversations.validateStartOptions(member.agent, { permissionMode: agentDescriptor(member.agent).discussionMode, model: member.model, effort: member.effort }, member.modelProvider)
+      await this.deps.conversations.validateStartOptions(member.agent, { permissionMode: member.permissionMode ?? agentDescriptor(member.agent).discussionMode, requirePermissionMode: true, model: member.model, effort: member.effort }, member.modelProvider)
     }
     for (const agent of new Set(parsed.members.map((member) => member.agent))) {
       if (!this.deps.conversations.capacityAvailable(agent)) throw new Rejection('agent-capacity')
@@ -176,7 +177,7 @@ export class DiscussionService {
     return this.serially(id, async () => {
       const discussion = this.get(id)
       try {
-        for (const member of discussion.members) await this.createMemberConversation(discussion, member)
+        for (const member of members) await this.createMemberConversation(discussion, member)
       } catch (error) {
         for (const member of discussion.members) {
           if (this.conversation(member.conversationId)) await this.deps.conversations.delete(member.conversationId).catch(() => {})
@@ -193,10 +194,10 @@ export class DiscussionService {
     })
   }
 
-  private createMemberConversation(discussion: Discussion, member: DiscussionMember): Promise<Conversation> {
+  private createMemberConversation(discussion: Discussion, member: (DiscussionMemberFields | DiscussionMember) & { conversationId: string }): Promise<Conversation> {
     const { agent, name, conversationId } = member
-    return this.deps.conversations.create(agent, discussion.projectPaths, undefined, {
-      permissionMode: agentDescriptor(agent).discussionMode, modelProvider: member.modelProvider ?? undefined,
+    return this.deps.conversations.create(agent, discussion.projectPaths, member.permissionMode === 'bypass', {
+      permissionMode: member.permissionMode ?? agentDescriptor(agent).discussionMode, modelProvider: member.modelProvider ?? undefined,
       model: member.model ?? undefined, effort: member.effort ?? undefined, deferStart: true
     }, null, conversationId, { id: discussion.id, title: `${discussion.title} · ${name}` })
   }
@@ -321,7 +322,7 @@ export class DiscussionService {
       if (discussion.members.some((each) => each.name.toLowerCase() === member.name.toLowerCase())) {
         throw new Rejection('discussion-member-name-taken', `a member is already called ${member.name}`)
       }
-      await this.deps.conversations.validateStartOptions(member.agent, { permissionMode: agentDescriptor(member.agent).discussionMode, model: member.model, effort: member.effort }, member.modelProvider)
+      await this.deps.conversations.validateStartOptions(member.agent, { permissionMode: member.permissionMode ?? agentDescriptor(member.agent).discussionMode, requirePermissionMode: true, model: member.model, effort: member.effort }, member.modelProvider)
       if (!this.deps.conversations.capacityAvailable(member.agent)) throw new Rejection('agent-capacity')
       const memberId = randomUUID()
       const conversationId = randomUUID()
@@ -330,14 +331,22 @@ export class DiscussionService {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(memberId, id, Number(last?.next ?? 0), conversationId, member.agent, member.modelProvider ?? null, member.model ?? null, member.effort ?? null, member.name, member.role)
       try {
-        await this.deps.conversations.create(member.agent, discussion.projectPaths, undefined,
-          { permissionMode: agentDescriptor(member.agent).discussionMode, modelProvider: member.modelProvider, model: member.model, effort: member.effort, deferStart: true },
-          null, conversationId, { id, title: `${discussion.title} · ${member.name}` })
+        await this.createMemberConversation(discussion, { ...member, conversationId })
       } catch (error) {
         this.db.prepare('DELETE FROM discussion_members WHERE id = ?').run(memberId)
         throw error
       }
       this.notice(id, discussion.round, `${member.name} 加入了讨论，下一轮开始发言。`)
+      return this.announce(id)
+    })
+  }
+
+  async setPermissionMode(id: string, memberId: string, mode: ChatPermissionMode): Promise<Discussion> {
+    return this.serially(id, async () => {
+      const member = this.writable(id).members.find((each) => each.id === memberId)
+      if (!member) throw new Rejection('discussion-member-not-found')
+      if (member.status !== 'idle') throw new Rejection('discussion-member-busy')
+      await this.deps.conversations.setDiscussionPermission(member.conversationId, mode)
       return this.announce(id)
     })
   }
@@ -463,19 +472,19 @@ export class DiscussionService {
     }
   }
 
-  // A member's conversation changed: its status may have, and a plan it put up is turned down, as
-  // it is asked to answer in words.
+  // A member can also change modes from its own conversation.
   conversationChanged(conversation: Conversation): void {
     if (!conversation.discussionId) return
     const member = this.memberOf(conversation.id)
     if (!member) return
     const request = conversation.chat?.request
-    if (request && request.kind === 'approval' && request.tool !== null && PLAN_TOOLS.has(request.tool) && this.pendingOf(member.id)) {
+    if (readOnlyDiscussion(member) && request && request.kind === 'approval' && request.tool !== null && PLAN_TOOLS.has(request.tool) && this.pendingOf(member.id)) {
       void this.deps.conversations.respond(conversation.id, request.requestId, { decision: 'deny', message: PLAN_DENIAL }).catch(() => {})
     }
     const status = this.statusOf(member.id, conversation)
-    if (this.statuses.get(member.id) !== status) {
-      this.statuses.set(member.id, status)
+    const previous = this.statuses.get(member.id)
+    if (previous?.status !== status || previous.mode !== member.permissionMode) {
+      this.statuses.set(member.id, { status, mode: member.permissionMode })
       this.announce(member.discussionId)
     }
   }
@@ -594,9 +603,9 @@ export class DiscussionService {
           if (!introduced) {
             const said = others.filter((post) => post.memberId !== null)
             const intro = openingPrompt(discussion, member, topic, others.filter((post) => post.memberId === null), opening ? said : [])
-            return opening ? intro : `${intro}\n\n${roundPrompt(discussion, round, said)}`
+            return opening ? intro : `${intro}\n\n${roundPrompt(discussion, round, said, member)}`
           }
-          return opening && moved ? topicPrompt(discussion, moved.text, others) : roundPrompt(discussion, round, unseen)
+          return opening && moved ? topicPrompt(discussion, moved.text, others, member) : roundPrompt(discussion, round, unseen, member)
         })
       })
     })
@@ -639,7 +648,7 @@ export class DiscussionService {
   private async dispatchReplies(discussion: Discussion, said: DiscussionPost, members: readonly DiscussionMember[]): Promise<void> {
     if (!members.length) return
     const asks = this.transaction(() => members.map((member) =>
-      this.prepareAsk(discussion, member, 'reply', said.round, (unseen) => replyPrompt(discussion, said, unseen), undefined, said.id)))
+      this.prepareAsk(discussion, member, 'reply', said.round, (unseen) => replyPrompt(discussion, said, unseen, member), undefined, said.id)))
     await this.sendAsks(discussion.id, asks)
   }
 
@@ -941,7 +950,11 @@ export class DiscussionService {
   private describe(row: Record<string, unknown>): Discussion {
     const id = String(row.id)
     const rows = this.db.prepare(`${MEMBER_SELECT} WHERE discussion_id = ? ORDER BY position`).all(id)
-    const member = ({ removedAt: _removedAt, ...fields }: Record<string, unknown>) => ({ ...fields, status: this.statusOf(String(fields.id), this.conversation(String(fields.conversationId))) })
+    const member = ({ removedAt: _removedAt, ...fields }: Record<string, unknown>) => {
+      const conversation = this.conversation(String(fields.conversationId))
+      const mode = ChatPermissionMode.safeParse(conversation?.chatOptions?.permissionMode)
+      return { ...fields, permissionMode: mode.data, status: this.statusOf(String(fields.id), conversation) }
+    }
     const members = rows.filter((row) => row.removedAt === null).map(member)
     const formerMembers = rows.filter((row) => row.removedAt !== null).map((row) => ({ ...member(row), status: 'idle' }))
     const opening = this.db.prepare('SELECT id, attachments FROM discussion_posts WHERE discussion_id = ? AND initial = 1').get(id)

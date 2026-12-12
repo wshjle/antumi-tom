@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import type { Task, Terminal } from '@antumi/protocol'
+import { rpcSchemas, type Task, type Terminal } from '@antumi/protocol'
 import { AgentRunStore } from './agent-run-store'
 import { claudeEditDenials, claudeReadRules } from './agents/claude/claude-command'
 import { AttachmentStore } from './attachment-store'
@@ -438,6 +438,41 @@ describe('TaskService', () => {
     expect(git(repo, 'branch', '--list', 'antumi/*')).toBe('')
     expect(readFileSync(file, 'utf8')).toBe('uncommitted')
     expect(requireTrusted).not.toHaveBeenCalled()
+  })
+
+  it('switches an in-place task to a new worktree at the selected branch on launch', async () => {
+    const repo = initRepo('app')
+    git(repo, 'branch', 'release')
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'local changes')
+    writeFileSync(path.join(repo, 'local.txt'), 'uncommitted')
+    const before = git(repo, 'worktree', 'list', '--porcelain')
+    const { id } = service.create({ title: 'From discussion', repos: [repo], worktree: false })
+    service.update(rpcSchemas['tasks.update'].params.parse({ id, worktree: true }))
+    expect(service.get(id).worktree).toBe(true)
+    service.update({ id, agent: 'claude', starts: [{ path: repo, ref: 'refs/heads/release' }] })
+    expect(git(repo, 'worktree', 'list', '--porcelain')).toBe(before)
+
+    const starting = service.start(id)
+    expect(() => service.update({ id, worktree: false })).toThrow(expect.objectContaining({ reason: 'run-in-progress' }))
+    const running = await starting
+    const checkout = running.repos[0]!.worktreePath!
+    expect(daemon.spawns.at(-1)?.cwd).toBe(realpathSync(checkout))
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(git(repo, 'rev-parse', 'release'))
+    expect(existsSync(path.join(checkout, 'local.txt'))).toBe(false)
+    expect(readFileSync(path.join(repo, 'local.txt'), 'utf8')).toBe('uncommitted')
+    expect(() => service.update({ id, worktree: false })).toThrow(expect.objectContaining({ reason: 'not-pending' }))
+  })
+
+  it('validates starts against the new worktree choice and clears them when returning to the project', () => {
+    const app = path.join(dir, 'app')
+    const docs = path.join(dir, 'docs')
+    const { id } = service.create({ title: 'Update app', repos: [app, docs], worktree: false })
+    const starts = [{ path: app, ref: 'HEAD' }]
+    service.update({ id, worktree: true, starts, references: [{ path: docs, reference: true }] })
+    expect(() => service.update({ id, worktree: false, starts })).toThrow(expect.objectContaining({ reason: 'invalid-start' }))
+    expect(service.get(id)).toMatchObject({ worktree: true, repos: [{ startRef: 'HEAD' }, { reference: true }] })
+    service.update({ id, worktree: false })
+    expect(service.get(id)).toMatchObject({ worktree: false, repos: [{ startRef: null }, { reference: true }] })
   })
 
   it('starts a single repo inside its own worktree and waits for review once handed in', async () => {

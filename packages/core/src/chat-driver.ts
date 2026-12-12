@@ -147,6 +147,8 @@ export interface ChatDriver {
   due(): unknown[]
   // The handshake is done and a message may be sent.
   ready(): boolean
+  // A newly launched process may still be registering tools for its first turn.
+  waitForTools?(): Promise<void>
   // Why the stage cannot start, once it is clear that it will not.
   failure(): string | null
   // It could not start because the provider session it was to resume is gone.

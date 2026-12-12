@@ -1,7 +1,7 @@
 import { stripAnsi } from '../../ansi-text'
 import type { ModelTokens, WorkFailureReason } from '@antumi/protocol'
 import { z } from 'zod'
-import { browserToolKind, ChatPermissionMode, CODEX_IMAGE_GENERATION, CODEX_IMAGE_VIEW, CONTEXT_COMPACTED, hasLeadingChatReference, knownAntumiToolName, takeImageMarkers, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatQuestion, type ChatReference, type ChatTodo, type ChatToolStatus, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
+import { browserToolKind, ChatPermissionMode, CODEX_IMAGE_GENERATION, CODEX_IMAGE_VIEW, CONTEXT_COMPACTED, hasLeadingChatReference, knownAntumiToolName, RESERVED_MCP_SERVER_NAME, takeImageMarkers, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatQuestion, type ChatReference, type ChatTodo, type ChatToolStatus, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
 import { choiceDecisions, codexAnswerAllows, codexChoiceOf, codexChoices, type CodexChoice } from '../../approval-choices'
 import { describeBrowserTool, showBrowserInput } from '../../browser-tools'
 import { keepImageBlocks, markKeptImages, stripImageBytes } from '../../image-frames'
@@ -17,6 +17,7 @@ import { offeredCommand } from '../../agent-commands'
 import { windowOf } from './codex-usage'
 import { mergeUsageReports, type UsageReport } from '../../usage-source'
 import { referencePathIn } from '../../reference-paths'
+import { codexToolArguments, codexToolInput } from './codex-tool-input'
 
 // Codex's app-server protocol (`codex app-server`): JSON-RPC over stdio without the jsonrpc field,
 // as codex-cli 0.156.1–0.174+ speaks it. `codex app-server generate-ts` prints the full schema; this
@@ -582,6 +583,8 @@ export class CodexAppServer implements ChatDriver {
   private readonly refused = new Map<string, string | number>()
   // The MCP tool call each server is running, to tie Codex's asking about it to its card.
   private readonly mcpCalls = new Map<string, { itemId: string; tool: string }>()
+  private antumiStartup: string | null = null
+  private startupChanged?: () => void
   private turns = 0
   private interrupts = 0
   // The session each command runs in, by its item; and the stops asked for, by request, of items.
@@ -717,6 +720,23 @@ export class CodexAppServer implements ChatDriver {
 
   ready(): boolean {
     return this.threadId !== null && !this.exited
+  }
+
+  // Codex can take the first turn before it has listed Antumi's tools. The first startup
+  // notification may follow thread/start or precede thread/resume. Older CLIs send none.
+  async waitForTools(): Promise<void> {
+    if (!this.options.mcp || this.options.lockdown || this.exited) return
+    const wait = (ms: number) => new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer)
+        this.startupChanged = undefined
+        resolve()
+      }
+      const timer = setTimeout(finish, ms)
+      this.startupChanged = finish
+    })
+    if (this.antumiStartup === null) await wait(150)
+    if (!this.exited && this.antumiStartup === 'starting') await wait(3000)
   }
 
   failure(): string | null {
@@ -1241,6 +1261,10 @@ export class CodexAppServer implements ChatDriver {
       }
       case 'mcpServer/startupStatus/updated': {
         const startup = McpStartup.safeParse(params)
+        if (startup.success && startup.data.name === RESERVED_MCP_SERVER_NAME && startup.data.status !== this.antumiStartup) {
+          this.antumiStartup = startup.data.status
+          this.startupChanged?.()
+        }
         if (startup.success && this.unreachableUserMcp(startup.data)) this.items.mcpUnreachable(startup.data.name, at)
         return
       }
@@ -1488,7 +1512,7 @@ export class CodexAppServer implements ChatDriver {
         return
       }
       case 'mcpToolCall': {
-        const args = z.record(z.string(), z.unknown()).catch({}).parse(item.arguments ?? {})
+        const args = codexToolArguments(item.arguments)
         const name = `${item.server ?? 'mcp'}.${item.tool ?? 'tool'}`
         if (item.server && item.tool) {
           if (completed) this.mcpCalls.delete(item.server)
@@ -1504,7 +1528,7 @@ export class CodexAppServer implements ChatDriver {
           kind: 'tool',
           name,
           title: browser ? describeBrowserTool(browser, args) : typeof first === 'string' ? first.split('\n')[0]! : '',
-          input: Object.keys(args).length && (!browser || showBrowserInput(browser)) ? clip(JSON.stringify(args, null, 2), 4000) : null,
+          input: browser && !showBrowserInput(browser) ? null : codexToolInput(name, args),
           status: completed ? this.settled(item.error ? 'failed' : toolStatus(item.status, null)) : 'running',
           output: result.text,
           diffs: [],
@@ -1513,7 +1537,7 @@ export class CodexAppServer implements ChatDriver {
         return
       }
       case 'dynamicToolCall': {
-        const args = z.record(z.string(), z.unknown()).catch({}).parse(item.arguments ?? {})
+        const args = codexToolArguments(item.arguments)
         const rawName = item.namespace ? `${item.namespace}.${item.tool ?? 'tool'}` : (item.tool ?? 'dynamicTool')
         const name = knownAntumiToolName(rawName) ?? rawName
         const browser = browserToolKind(name)
@@ -1527,7 +1551,7 @@ export class CodexAppServer implements ChatDriver {
           kind: 'tool',
           name,
           title: browser ? describeBrowserTool(browser, args) : typeof first === 'string' ? first.split('\n')[0]! : '',
-          input: Object.keys(args).length && (!browser || showBrowserInput(browser)) ? clip(JSON.stringify(args, null, 2), 4000) : null,
+          input: browser && !showBrowserInput(browser) ? null : codexToolInput(name, args),
           status: completed ? this.settled(failed ? 'failed' : toolStatus(item.status, null)) : 'running',
           output: result.text,
           diffs: [],
@@ -1984,6 +2008,7 @@ export class CodexAppServer implements ChatDriver {
 
   private ended(stderr: string, at: number): void {
     if (this.exited) return
+    this.startupChanged?.()
     if (this.turn) this.endTurn('interrupted', 'Agent 已退出', null, at)
     // Subagents still at work go with the agent.
     this.items.settleTools('interrupted', at)

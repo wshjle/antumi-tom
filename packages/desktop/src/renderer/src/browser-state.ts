@@ -140,29 +140,34 @@ export function fileUrl(path: string): string {
 // showing it is reloaded instead, so a page opened again is the file as it stands now. Core lets a
 // connection open tabs only while it watches them, which the panel does once it is up; asking here
 // as well spares waiting for it, and answers with the tabs there are.
-export async function openAddressInBrowser(url: string, conversationId: string): Promise<void> {
+export async function openAddressInBrowser(url: string, conversationId: string): Promise<boolean> {
   if (!useCore.getState().rpc?.features.includes('browser')) {
+    if (url.startsWith('file:')) return false
     window.open(url, '_blank', 'noreferrer')
-    return
+    return true
   }
   showBrowserPanel(null)
   const tab = await perform(async (rpc) => {
-    const open = (await rpc.call('browser.watchAll', {})).find((each) => each.conversationId === conversationId && each.url === url)
+    // A report may record the selected screen in its hash. Reopening the file keeps that selection.
+    const matchHash = url.startsWith('file:') && !url.includes('#')
+    const open = (await rpc.call('browser.watchAll', {})).find((each) =>
+      each.conversationId === conversationId && (each.url === url || (matchHash && each.url.startsWith(`${url}#`))))
     return open
       ? rpc.call('browser.userNavigate', { tabId: open.id, to: { history: 'reload' } })
       : rpc.call('browser.newTab', { conversationId, url })
   })
-  if (!tab) return
+  if (!tab) return false
   if (useCore.getState().panelWindows.includes('browser')) {
     sendPanelCommand('browser', { type: 'focus-tab', tabId: tab.id })
     focusPanelWindow('browser')
   } else {
     focusBrowserTab(tab.id)
   }
+  return true
 }
 
-export async function openFileInBrowser(path: string, conversationId: string): Promise<void> {
-  await openAddressInBrowser(fileUrl(path), conversationId)
+export async function openFileInBrowser(path: string, conversationId: string, suffix = ''): Promise<boolean> {
+  return openAddressInBrowser(fileUrl(path) + suffix, conversationId)
 }
 
 // A web page the user asked for from outside the browser (a link in a plugin's page), in a tab of

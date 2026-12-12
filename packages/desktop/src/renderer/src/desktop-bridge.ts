@@ -371,6 +371,11 @@ export function canShowNativeBrowser(): boolean {
   return window.antumi?.browserShow !== undefined
 }
 
+// Unlike the preview protocol, the native browser resolves file URLs on the desktop itself.
+export function canBrowseLocalFiles(): boolean {
+  return canShowNativeBrowser() && knownAccess.where === null && knownAccess.filesHere
+}
+
 export async function browserHomepage(): Promise<string | null> {
   const result = await window.antumi?.browserHomepage?.().catch(() => null)
   if (result === 'about:blank') return result

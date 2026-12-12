@@ -18,6 +18,11 @@ const render = (text: string, theme?: string, packs?: readonly MarkdownThemePack
 }))
 
 describe('Markdown file preview', () => {
+  it('resolves HTML links against the document without losing the page location', () => {
+    expect(markdownFileReference('../Review%20site/index.html?view=full#detail', '/repo/docs/report.md'))
+      .toEqual({ path: '/repo/Review site/index.html', line: null, pageSuffix: '?view=full#detail' })
+  })
+
   it('renders an installed theme through the same sanitized file renderer', () => {
     const pack = MarkdownThemePack.parse({ format: 'antumi-markdown-theme', version: 1, id: '5dde10ce-045e-42d5-b2d7-3510edf38fc1', name: 'Custom', base: 'quiet', css: 'h2 { border-left: 3px solid var(--md-primary-color); }' })
     const html = render('## Custom\n\n[Next](next.md)\n\n<script>alert(1)</script>', `user:${pack.id}`, [pack])

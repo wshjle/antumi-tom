@@ -187,6 +187,17 @@ export function checkChangePrimary(task: Pick<Task, 'conversationId'>): PrimaryC
   return task.conversationId ? 'primary-fixed' : null
 }
 
+// A failed start can leave a branch or worktree behind before the chat opens.
+export function checkEditWorktree(
+  task: Pick<Task, 'status' | 'conversationId' | 'repos'>,
+  launching = false
+): 'run-in-progress' | 'not-pending' | 'worktree-exists' | PrimaryChangeBlocker | null {
+  if (launching) return 'run-in-progress'
+  if (task.status !== 'pending') return 'not-pending'
+  if (task.repos.some((repo) => repo.branch || repo.worktreePath)) return 'worktree-exists'
+  return checkChangePrimary(task)
+}
+
 // `running` is entered only by starting or continuing, `review` only by the task being handed in
 // (its agent does not end with the work), and `abandoned` only by cancelling. A finished task goes
 // back to pending only by being redone from scratch; otherwise it continues in place. Moving to done

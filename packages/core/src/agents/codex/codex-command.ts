@@ -1,4 +1,4 @@
-import { RESERVED_MCP_SERVER_NAME } from '@antumi/protocol'
+import { RESERVED_MCP_SERVER_NAME, SHOW_PREVIEW_TOOL } from '@antumi/protocol'
 import type { AgentCommand, AgentMcpServer } from '../../agent-command'
 import { startNote } from '../../agent-prompt'
 import type { AgentLaunch } from '../agent-adapter'
@@ -11,6 +11,9 @@ import { lockedCodexCommand } from './codex-lockdown'
 // plugin's; enabled=false alone is an incomplete server that Codex refuses to start with, and a
 // whole one is harmless where the plugin is not installed.
 const HIDDEN_CODEX_BROWSERS: readonly string[] = ['-c', 'mcp_servers.cua_repl={command="/usr/bin/true",enabled=false}']
+
+// Codex may defer the tool description until the model looks for a preview tool.
+export const CODEX_PREVIEW_NOTE = `在 Antumi 里交付供用户查看或验收的 HTML 页面、原型、图表或截图时，先确认文件和引用的资源已就绪，再查找并调用 Antumi 的 ${SHOW_PREVIEW_TOOL} 工具，用绝对路径展示成品。一组截图用 files 一次展示。文件放在本会话的项目或工具说明中的产物目录。HTML 页面在回复里也给出可点击的 Markdown 链接，指向实际文件，路径中的空格写成 %20。需要服务运行的页面给出可访问的 HTTP 地址。工具不可用时仍提供真实链接，说明预览限制。仅讨论源码或中间步骤时无需展示。`
 
 // Codex's memories off (AgentLaunch.nativeMemory): neither read into the thread nor written from
 // it, whatever the user's config.toml turned on. The locked command already has the feature off,
@@ -35,7 +38,7 @@ function codexServer(server: AgentMcpServer): string {
 export function codexCommand(launch: AgentLaunch): AgentCommand {
   if (launch.lockdown) return lockedCodexCommand(launch, launch.lockdown)
   const { mcp, userMcp = [], knowledgeBase, instructions, todos = true, provider, preferred, account } = launch
-  const note = startNote({ knowledgeBase, instructions, todos: Boolean(mcp) && todos })
+  const note = [startNote({ knowledgeBase, instructions, todos: Boolean(mcp) && todos }), mcp && CODEX_PREVIEW_NOTE].filter(Boolean).join('\n\n')
   const onProvider = provider ? codexProviderLaunch(provider, preferred?.model) : null
   // A provider is reached with a key, not an account: it takes the place of one.
   const env = onProvider ? onProvider.env : account?.env

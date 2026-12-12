@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checkCancel, checkChangePrimary, checkChatResume, checkContinue, checkEditProjects, checkEditReference, checkEditStart, checkMove, checkRedo, checkReopen, checkSavePlan, checkStart, checkStartMode, checkSubmit, checkTaskHandoff, isStartRef, reopenStatus, startKind, type Task } from './task'
+import { checkCancel, checkChangePrimary, checkChatResume, checkContinue, checkEditProjects, checkEditReference, checkEditStart, checkEditWorktree, checkMove, checkRedo, checkReopen, checkSavePlan, checkStart, checkStartMode, checkSubmit, checkTaskHandoff, isStartRef, reopenStatus, startKind, type Task } from './task'
 
 function task(overrides: Partial<Task> = {}): Task {
   return {
@@ -34,6 +34,21 @@ describe('checkEditProjects', () => {
     expect(checkEditProjects(task(), true)).toBe('run-in-progress')
     for (const status of ['pending', 'review', 'done'] as const) {
       expect(checkEditProjects(task({ status }))).toBeNull()
+    }
+  })
+})
+
+describe('checkEditWorktree', () => {
+  it('only switches a pending task before launch and before a chat or checkout is bound', () => {
+    const repo = { path: '/app', branch: null, worktreePath: null, start: null, startRef: 'HEAD' }
+    expect(checkEditWorktree(task({ repos: [repo] }))).toBeNull()
+    expect(checkEditWorktree(task(), true)).toBe('run-in-progress')
+    expect(checkEditWorktree(task({ conversationId: 'planning' }))).toBe('primary-fixed')
+    for (const status of ['running', 'review', 'done', 'abandoned'] as const) {
+      expect(checkEditWorktree(task({ status }))).toBe('not-pending')
+    }
+    for (const kept of [{ branch: 'antumi/old' }, { worktreePath: '/wt/lib' }]) {
+      expect(checkEditWorktree(task({ repos: [repo, { ...repo, path: '/lib', ...kept }] }))).toBe('worktree-exists')
     }
   })
 })

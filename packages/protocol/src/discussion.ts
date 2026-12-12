@@ -1,13 +1,13 @@
 import { z } from 'zod'
 import { AgentKind } from './agent'
 import { AttachmentId, MAX_CHAT_IMAGES } from './attachments'
-import { ChatImage } from './chat'
+import { ChatImage, ChatPermissionMode } from './chat'
 import { ModelProviderId } from './model-provider-id'
 import { MAX_TASK_REPOS } from './task'
 
 // A group chat: several agents, each in a conversation of its own that the list does not show,
 // discuss a topic in rounds. The first round they answer alone; in each after it every member reads
-// what the others said since and answers it; then the chair sums up. They read and never change.
+// what the others said since and answers it; then the chair sums up. Members default to read-only discussion.
 
 export const MIN_DISCUSSION_MEMBERS = 2
 export const MAX_DISCUSSION_MEMBERS = 5
@@ -61,6 +61,7 @@ export const DEFAULT_DISCUSSION_REQUIREMENTS = [
 
 export const DiscussionMemberFields = z.object({
   agent: AgentKind,
+  permissionMode: ChatPermissionMode.optional(),
   // Where this member's conversation runs; absent uses the agent's own account.
   modelProvider: ModelProviderId.optional(),
   model: z.string().trim().min(1).max(200).optional(),

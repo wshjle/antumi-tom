@@ -1345,6 +1345,7 @@ export function createRpcHandlers(
     }),
     'discussions.control': ({ id, action }) => discussions.control(id, action),
     'discussions.rename': ({ id, title }) => discussions.rename(id, title),
+    'discussions.setPermissionMode': ({ id, memberId, permissionMode }) => discussions.setPermissionMode(id, memberId, permissionMode),
     'discussions.addMember': ({ id, member }) => discussions.addMember(id, member),
     'discussions.removeMember': ({ id, memberId }) => discussions.removeMember(id, memberId),
     'discussions.setProjects': ({ id, projectPaths }) => discussions.setProjects(id, projectPaths),

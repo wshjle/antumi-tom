@@ -83,6 +83,39 @@ describe('ChatHost', () => {
     expect(resolution({ ...STAGE, ended: true })).toMatchObject({ resolution: 'cancelled' })
   })
 
+  it.each(['ready', 'failed', 'cancelled', 'timeout', 'unsupported'])('allows Codex to register Antumi tools before the first turn (%s)', async (outcome) => {
+    vi.useFakeTimers()
+    try {
+      const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
+      daemon.deliver = (event) => {
+        if (event.event === 'data') host.handleData(event.sessionId, event.offset, event.data)
+      }
+      const { sessionId } = await daemon.request('spawnPipe', { command: 'codex', args: [], cwd: '/work/repo', env: {} })
+      const stage = { ...STAGE, agent: 'codex' as const, options: { ...STAGE.options, mcp: { command: 'node', args: ['mcp.mjs'] } } }
+      const status = (status: string, name = 'antumi') => daemon.emit(sessionId, {
+        method: 'mcpServer/startupStatus/updated', params: { threadId: 'thread', name, status }
+      })
+      let opened = false
+      const opening = host.open(stage, sessionId, 0, true).then(() => { opened = true })
+      await vi.advanceTimersByTimeAsync(0)
+      daemon.emit(sessionId, { id: 'antumi-init', result: {} })
+      if (outcome === 'failed') status('starting')
+      daemon.emit(sessionId, { id: 'antumi-thread', result: { thread: { id: 'thread' } } })
+      await vi.advanceTimersByTimeAsync(10)
+      if (outcome !== 'unsupported') status('starting')
+      status('ready', 'another-server')
+      await vi.advanceTimersByTimeAsync(500)
+      expect(opened).toBe(outcome === 'unsupported')
+      if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(3000)
+      else if (outcome !== 'unsupported') status(outcome)
+      await opening
+      await host.send(stage.conversationId, 'Show the report')
+      expect(daemon.written(sessionId)).toContainEqual(expect.objectContaining({ method: 'turn/start' }))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('initializes the agent, then carries a message and its reply', async () => {
     const recorded = recordingSink()
     const { host, sessionId } = await started(recorded.sink)

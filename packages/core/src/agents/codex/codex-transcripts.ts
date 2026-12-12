@@ -6,6 +6,7 @@ import { findFiles, parseLine, readHead, readLines, SummaryCache, timeOf, titleO
 import { codexDefaultHome } from './codex-account'
 import { CODEX_CLIENT_NAME, commandDescription, diffOf, unwrapShell } from './codex-app-server'
 import { openTranscriptDb, transcriptTables } from '../../sqlite-transcripts'
+import { codexToolArguments, codexToolInput } from './codex-tool-input'
 
 // Codex keeps each thread in sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl, older ones
 // packed as .jsonl.zst: a session_meta line first, then what the model saw (response_item) and
@@ -58,7 +59,6 @@ const Item = z.looseObject({
   failure: z.union([z.string(), z.looseObject({ message: z.string().optional() })]).nullish().catch(null)
 })
 type Item = z.infer<typeof Item>
-const Args = z.record(z.string(), z.unknown()).catch({})
 
 // What Codex sends as the user's but the user never typed: the instructions and context it adds.
 const SCAFFOLDING = ['<', '# AGENTS.md', '# Context from my IDE setup', '# In app browser:', '# Browser comments:', '# Files mentioned by the user:', '# Diff comments:', '# Selected text:', '# Review findings:', 'You are Codex']
@@ -180,16 +180,18 @@ function itemBody(item: Item, id: string): ChatItemBody | null {
       const changes = Object.entries(item.changes ?? {}).map(([file, change]) => ({ path: file, kind: { type: change.type }, diff: change.unified_diff ?? change.content ?? '' }))
       return { id: `t:${id}`, kind: 'tool', name: 'fileChange', title: changes.map((change) => change.path).join(', '), input: null, status: status(item), output: null, diffs: changes.map(diffOf) }
     }
-    case 'McpToolCall': {
-      const args = Args.parse(item.arguments ?? {})
+    case 'McpToolCall':
+    case 'mcpToolCall': {
+      const name = `${item.server ?? 'mcp'}.${item.tool ?? 'tool'}`
+      const args = codexToolArguments(item.arguments)
       const first = Object.values(args).find((value) => typeof value === 'string')
       const output = textOf(item.result?.content)
       return {
         id: `t:${id}`,
         kind: 'tool',
-        name: `${item.server ?? 'mcp'}.${item.tool ?? 'tool'}`,
+        name,
         title: typeof first === 'string' ? first.split('\n')[0]! : '',
-        input: Object.keys(args).length ? clip(JSON.stringify(args, null, 2), 4000) : null,
+        input: codexToolInput(name, args),
         status: status(item),
         output: output ? clip(output) : null,
         diffs: []
@@ -197,7 +199,7 @@ function itemBody(item: Item, id: string): ChatItemBody | null {
     }
     case 'DynamicToolCall':
     case 'dynamicToolCall': {
-      const args = Args.parse(item.arguments ?? {})
+      const args = codexToolArguments(item.arguments)
       const rawName = item.namespace ? `${item.namespace}.${item.tool ?? 'tool'}` : (item.tool ?? 'dynamicTool')
       const name = knownAntumiToolName(rawName) ?? rawName
       const first = Object.values(args).find((value) => typeof value === 'string')
@@ -207,7 +209,7 @@ function itemBody(item: Item, id: string): ChatItemBody | null {
         kind: 'tool',
         name,
         title: typeof first === 'string' ? first.split('\n')[0]! : '',
-        input: Object.keys(args).length ? clip(JSON.stringify(args, null, 2), 4000) : null,
+        input: codexToolInput(name, args),
         status: status(item),
         output: output ? clip(output) : null,
         diffs: []

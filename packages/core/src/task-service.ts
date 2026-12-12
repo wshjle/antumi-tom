@@ -15,6 +15,7 @@ import {
   checkEditReference,
   checkEditProjects,
   checkEditStart,
+  checkEditWorktree,
   checkMove,
   checkRedo,
   checkReopen,
@@ -450,7 +451,7 @@ export class TaskService {
     return updated
   }
 
-  update({ id, title, details, repos, dependsOn, agent, squadId, starts, references, launch, autoRun }: RpcParsedParams<'tasks.update'>): Task {
+  update({ id, title, details, repos, worktree, dependsOn, agent, squadId, starts, references, launch, autoRun }: RpcParsedParams<'tasks.update'>): Task {
     const task = this.get(id)
     if (squadId !== undefined && squadId !== task.squadId) {
       if (this.isLaunching(task.id) || task.status !== 'pending' || this.squads?.busy(task.id)) throw new Rejection('squad-busy', '开发开始后不能更换团队')
@@ -458,6 +459,11 @@ export class TaskService {
     if (task.squadId && squadId !== null && agent !== undefined && agent !== task.agent) throw new Rejection('squad-managed')
     if ((autoRun !== undefined || dependsOn !== undefined) && this.isLaunching(task.id)) throw new Rejection('run-in-progress')
     const patch: TaskPatch = { title, details, agent, launch, squadId, autoRun }
+    if (worktree !== undefined && worktree !== task.worktree) {
+      const blocker = checkEditWorktree(task, this.isLaunching(task.id))
+      if (blocker) throw new Rejection(blocker)
+      patch.worktree = worktree
+    }
     if (squadId) { patch.agent = this.requireSquads().agent(squadId); patch.launch = { permissionMode: 'ask' } }
     // Words for an old title would name the branch after what the task no longer is.
     if (title !== undefined && title !== task.title) patch.slug = null
@@ -476,12 +482,15 @@ export class TaskService {
       const current = new Set(task.repos.map((repo) => repo.path))
       this.projects.remember(patch.repos.map((repo) => repo.path).filter((repoPath) => !current.has(repoPath)))
     }
+    if (patch.worktree === false) {
+      patch.repos = (patch.repos ?? task.repos).map((repo) => ({ ...repo, startRef: null }))
+    }
     // References first: a project taken off them may be given a start in the same update.
     if (references !== undefined) {
       patch.repos = this.withReferences(task, patch.repos ?? task.repos, references)
     }
     if (starts !== undefined) {
-      patch.repos = this.withStarts(task, patch.repos ?? task.repos, starts)
+      patch.repos = this.withStarts({ ...task, worktree: worktree ?? task.worktree }, patch.repos ?? task.repos, starts)
     }
     if (dependsOn !== undefined) {
       const ids = this.resolveIds(dependsOn)

@@ -1,6 +1,7 @@
 import { localized, t, tr } from '../i18n'
 import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
-import type { FileRead, ResolvedFile } from '@antumi/protocol'
+import { isPreviewPage, type FileRead, type ResolvedFile } from '@antumi/protocol'
+import { useAgentPreviews } from '../agent-preview'
 import { useCore } from '../core-store'
 import { canOpenWith } from '../desktop-bridge'
 import { isImagePath, isMarkdownPath } from '../file-links'
@@ -19,6 +20,7 @@ import { Segmented } from './SettingsControls'
 import { ChatIcon, CheckIcon, CloseIcon, MoreIcon, RefreshIcon, SearchIcon, SidebarIcon } from './icons'
 import { askConfirm } from '../confirm-dialog'
 import { MarkdownThemePicker } from './MarkdownThemePicker'
+import { PreviewPermission } from './ChatPreviewSet'
 
 const REASON: Record<Extract<FileRead, { kind: 'unavailable' }>['reason'], string> = localized(() => ({
   'not-found': t('FileEditor.fileDoesNotExistItMayHaveBeen'),
@@ -28,8 +30,18 @@ const REASON: Record<Extract<FileRead, { kind: 'unavailable' }>['reason'], strin
   unreadable: t('FileEditor.cannotReadFileCheckAccessPermissions')
 }))
 
-function FileContent({ scope, tab, wrap, writable, source, refresh, preview }: {
-  scope: FileScope; tab: FileTab; wrap: boolean; writable: boolean; source: RefObject<FileSourceHandle | null>; refresh: string; preview: boolean
+// The native browser cannot open a remote backend's paths or a grant for just one file.
+function FilePage({ conversationId, tab }: { conversationId: string; tab: FileTab }) {
+  const [generation, setGeneration] = useState(0)
+  const path = tab.file.path
+  const access = useAgentPreviews(conversationId, [path], generation)(path)
+  if (access.status === 'blocked') return <PreviewPermission conversationId={conversationId} path={path} refresh={() => setGeneration((value) => value + 1)} />
+  if (access.status !== 'ready') return <p className="inspector-empty muted" role="status">{t(access.status === 'checking' ? 'ChatPreviewCard.preparingPreview' : 'ChatVisualization.unavailable')}</p>
+  return <iframe className="file-page-frame" title={path} src={access.url + (tab.pageSuffix ?? '')} sandbox="allow-scripts" referrerPolicy="no-referrer" />
+}
+
+function FileContent({ scope, tab, wrap, writable, source, refresh, preview, hidden }: {
+  scope: FileScope; tab: FileTab; wrap: boolean; writable: boolean; source: RefObject<FileSourceHandle | null>; refresh: string; preview: boolean; hidden?: boolean
 }) {
   const rpc = useCore((state) => state.rpc)
   const [result, setResult] = useState<FileRead | null>(null)
@@ -45,7 +57,7 @@ function FileContent({ scope, tab, wrap, writable, source, refresh, preview }: {
     return () => { current = false }
   }, [rpc, fileScopeKey(scope), path, refresh])
   const disk = useMemo<FileDisk | null>(() => result?.kind === 'text' ? { text: result.text, mtimeMs: result.mtimeMs ?? null } : null, [result])
-  return <div className="file-editor-content" data-file-path={path} aria-busy={loading}>
+  return <div className="file-editor-content" data-file-path={path} aria-busy={loading} hidden={hidden}>
     {disk
       ? <FileSource ref={source} scope={scope} tab={tab} disk={disk} wrap={wrap} writable={writable} preview={preview} />
       : result?.kind === 'unavailable' && preview && /\.svg$/i.test(path)
@@ -115,9 +127,12 @@ export function FileEditor({ scope, updatedAt, editor }: { scope: FileScope; upd
   const active = state.tabs.find((tab) => tab.file.path === state.active)
   const markdown = active && isMarkdownPath(active.file.path)
   const svg = active && /\.svg$/i.test(active.file.path)
+  const scoped = useCore((s) => s.rpc?.features.includes('scoped-agent-previews'))
+  const html = Boolean(scoped && window.antumi?.agentPreviewCreate && scope.conversationId && active?.file.kind === 'file' && isPreviewPage(active.file.path))
   const image = active && isImagePath(active.file.path)
   const text = active && (!image || svg)
-  const preview = Boolean((markdown || svg) && active.preview)
+  const preview = Boolean((markdown || svg || html) && active?.preview)
+  const page = html && preview
   const browsable = editor && roots.length > 0
   const tree = browsable && state.tree
   const expanded = expandedFolders(state, roots)
@@ -187,13 +202,15 @@ export function FileEditor({ scope, updatedAt, editor }: { scope: FileScope; upd
           <div className="file-editor-location">
             <Breadcrumb file={active.file} onFolder={showFolder} />
             {markdown && preview && <MarkdownThemePicker compact />}
-            {(markdown || svg) && <div className="file-editor-mode">
-              <span id={modeLabel} className="visually-hidden">{tr('FileEditor.viewMode', { value1: svg ? 'SVG' : 'Markdown' })}</span>
+            {page && active.dirty && <span className="muted">{t('FileEditor.savedPagePreview')}</span>}
+            {(markdown || svg || html) && <div className="file-editor-mode">
+              <span id={modeLabel} className="visually-hidden">{tr('FileEditor.viewMode', { value1: html ? 'HTML' : svg ? 'SVG' : 'Markdown' })}</span>
               <Segmented labelId={modeLabel} value={preview ? 'preview' : 'edit'} options={[{ value: 'edit', label: writable ? t('chatTools.edit') : t('FileEditor.source') }, { value: 'preview', label: t('chatTools.preview') }]} onChange={(mode) => setPreview(mode === 'preview')} />
             </div>}
           </div>
+          {page && scope.conversationId && <FilePage key={`${active.file.path}:${active.reveal}:${refreshCount}:${active.dirty}`} conversationId={scope.conversationId} tab={active} />}
           {image && !svg ? <FileImage key={active.file.path} path={active.file.path} version={refresh} />
-            : <FileContent key={active.file.path} scope={scope} tab={active} wrap={state.wrap} writable={writable} source={source} refresh={refresh} preview={preview} />}
+            : (!page || active.dirty) && <FileContent key={active.file.path} scope={scope} tab={active} wrap={state.wrap} writable={writable} source={source} refresh={refresh} preview={preview && !html} hidden={page} />}
         </> : <p className="inspector-empty muted">{tree ? t('FileEditor.selectAFileOnTheLeft') : t('FileEditor.openTheFileTreeToSelectAFile')}</p>}
       </div>
     </div>

@@ -3,7 +3,7 @@ import { useContext, useState } from 'react'
 import { isPreviewImage, previewLayout, previewRequest, type ChatImage, type ChatItem } from '@antumi/protocol'
 import { openFileInBrowser } from '../browser-state'
 import { useBrowserSupported } from '../core-store'
-import { canRevealFile, revealFile } from '../desktop-bridge'
+import { canBrowseLocalFiles, canRevealFile, revealFile } from '../desktop-bridge'
 import { LocalImageViewer } from './ChatMarkdown'
 import { ChatPaths } from './ChatToolCard'
 import { RefreshIcon } from './icons'
@@ -59,7 +59,7 @@ export function ChatPreviewCard({ conversationId, item }: { conversationId: stri
 // protocol sets the policy), following the app's light or dark scheme; a picture is an image. It
 // reads the file as it stands now, so a later edit shows on refresh.
 function SinglePreview({ conversationId, item, path, title, stored }: { conversationId: string; item: ToolItem; path: string; title: string | null; stored: ChatImage | null }) {
-  const browsable = useBrowserSupported() && !isPreviewImage(path)
+  const browsable = useBrowserSupported() && canBrowseLocalFiles() && !isPreviewImage(path)
   const shorten = useContext(ChatPaths)
   const [generation, setGeneration] = useState(0)
   // A page's script may focus a field as it loads, which pulls the chat to the card every time the

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import type { ChatItem } from '@antumi/protocol'
+import { previewRequest, type ChatItem } from '@antumi/protocol'
 import type { ChatRecord, ChatStageOptions } from '../../chat-driver'
 import { parseChatRecord } from '../../chat-log'
 import { CodexAppServer, commandDescription, unwrapShell } from './codex-app-server'
@@ -29,6 +29,23 @@ const ofKind = <K extends ChatItem['kind']>(items: ChatItem[], kind: K) =>
 const shown = (items: ChatItem[]) => items.map(({ revision: _revision, at: _at, ...item }) => item)
 
 describe('CodexAppServer', () => {
+  it.each(['mcpToolCall', 'dynamicToolCall'])('keeps a large %s preview readable in live and replayed chats', (type) => {
+    const files = Array.from({ length: 24 }, (_, i) => ({ path: `/work/${'report/'.repeat(25)}${i}.png`, title: `Screen ${i}` }))
+    const args = { files, title: 'Review', layout: 'grid' }
+    expect(JSON.stringify(args).length).toBeGreaterThan(4000)
+    const item = { type, id: 'preview', server: 'antumi', tool: 'show_preview', arguments: type === 'mcpToolCall' ? args : JSON.stringify(args) }
+    const records: ChatRecord[] = ['item/started', 'item/completed'].map((method, at) => ({
+      dir: 'in', at, frame: { method, params: { item: { ...item, status: at ? 'completed' : 'inProgress' } } }
+    }))
+    const driver = replay([])
+    for (const record of records) {
+      driver.apply(record)
+      const tool = ofKind(driver.items.list(), 'tool')[0]!
+      expect(previewRequest(tool.input, tool.title)).toEqual(args)
+    }
+    expect(shown(replay(records).items.list())).toEqual(shown(driver.items.list()))
+  })
+
   it.each([0, 1, 2, null])('keeps a completed command separate from exit %s when replaying its record', (exitCode) => {
     const driver = replay([{ dir: 'in', at: 1, frame: {
       method: 'item/completed', params: { item: {

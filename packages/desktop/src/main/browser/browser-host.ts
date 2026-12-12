@@ -17,6 +17,7 @@ import { bindBrowserShortcuts } from './browser-shortcuts'
 import { BrowserCapture } from './browser-capture'
 import { BrowserDownloads, type DownloadMirror } from './browser-downloads'
 import { UserInputs } from './user-input'
+import { localPageImage } from './local-page-image'
 import { pluginSessionRequest } from './plugin-session-request'
 import { KIMI_QUOTA_PARTITION, KimiQuotaPage } from './kimi-quota-page'
 
@@ -240,8 +241,17 @@ export async function startBrowserHost(slot: WindowSlot, hostFile: string, confi
     // A link that wants a window of its own gets a tab of the same owner's instead; one the user
     // just clicked takes that tab for them before it goes, as their click took this one.
     contents.setWindowOpenHandler(({ url }) => {
-      if (!/^https?:\/\//i.test(url)) return { action: 'deny' }
       const byUser = userInputs.opensForUser(tab.id, agentActing.has(tab.id), Date.now())
+      if (!/^https?:\/\//i.test(url)) {
+        // Show the original in place so Back returns to the selected comparison.
+        if (byUser && url.startsWith('file:')) {
+          const page = contents.getURL()
+          void localPageImage(page, url).then((allowed) => {
+            if (allowed && !contents.isDestroyed() && contents.getURL() === page) return contents.loadURL(url)
+          }).catch(() => {})
+        }
+        return { action: 'deny' }
+      }
       void open(tab.conversationId, null, tab.userOwned, partition).then((opened) => {
         if (byUser) server?.emit({ event: 'userInput', tabId: opened.id })
         return goto(opened, { url })

@@ -4,12 +4,12 @@
 // (module.exports, v1.2.3, origin/main).
 const EXTENSIONS = new Set([
   'js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'json', 'jsonc', 'md', 'mdx', 'py', 'go', 'rs', 'java', 'kt', 'kts',
-  'swift', 'c', 'h', 'cc', 'cpp', 'hpp', 'cs', 'rb', 'php', 'css', 'scss', 'less', 'html', 'vue', 'svelte',
+  'swift', 'c', 'h', 'cc', 'cpp', 'hpp', 'cs', 'rb', 'php', 'css', 'scss', 'less', 'html', 'htm', 'vue', 'svelte',
   'yml', 'yaml', 'toml', 'ini', 'sh', 'bash', 'zsh', 'sql', 'xml', 'gradle', 'txt', 'lock', 'proto',
   'graphql', 'dart', 'lua', 'ex', 'exs', 'env', 'properties', 'conf'
 ])
 
-export type FileReference = { path: string; line: number | null }
+export type FileReference = { path: string; line: number | null; pageSuffix?: string }
 
 export function fileReference(text: string): FileReference | null {
   const match = /^((?:[a-zA-Z]:[\\/]|[\\/]{2}|(?:~|\.{1,2})?[\\/]?)?(?:[\p{L}\p{N}_.@+ -]+[\\/])*[\p{L}\p{N}_.@+ -]+)(?::(\d+)(?::\d+)?)?$/u.exec(text.trim())
@@ -55,10 +55,15 @@ export type LinkTarget = { kind: 'web'; href: string } | { kind: 'app'; href: st
 export function linkTarget(href: string): LinkTarget | null {
   if (/^https?:\/\//i.test(href)) return { kind: 'web', href }
   if (/^obsidian:/i.test(href)) return { kind: 'app', href }
-  let path = href
+  // A sandbox link names an absolute file. Never pass its scheme to a browser or guess a local copy.
+  if (/^sandbox:\/(?![\/\\])/i.test(href)) href = href.slice('sandbox:'.length)
+  // Split before decoding: %23 and %3F belong to the filename. A line link still opens source.
+  const suffix = /\.html?([?#].*)$/i.exec(href)?.[1]
+  const pageSuffix = suffix && !/^#L\d+(?:-L?\d+)?$/.test(suffix) ? suffix : undefined
+  let path = pageSuffix ? href.slice(0, -pageSuffix.length) : href
   if (/^file:\/\//i.test(href)) {
     try {
-      const url = new URL(href)
+      const url = new URL(path)
       path = (url.host ? `//${url.host}${url.pathname}` : url.pathname) + url.hash
       if (/^\/[a-zA-Z]:\//.test(path)) path = path.slice(1)
     } catch {
@@ -76,7 +81,7 @@ export function linkTarget(href: string): LinkTarget | null {
   // Agents point at a line as file.ts:12 or as GitHub does, file.ts#L12.
   const line = /(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)$/.exec(path)
   if (line) path = path.slice(0, line.index)
-  return path ? { kind: 'file', path, line: line ? Number(line[1] ?? line[2]) : null } : null
+  return path ? { kind: 'file', path, line: line ? Number(line[1] ?? line[2]) : null, ...(pageSuffix && { pageSuffix }) } : null
 }
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp', 'ico'])

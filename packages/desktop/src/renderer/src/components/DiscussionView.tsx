@@ -16,6 +16,7 @@ import { ProjectPicker, projectNames } from './ProjectPicker'
 import { Spinner } from './Spinner'
 import { TitleEditor } from './TitleEditor'
 import { useDiscussionMentionMenu } from './DiscussionMentions'
+import { MemberPermission, useDiscussionPermissionsSupported } from './DiscussionPermission'
 import { AddMemberButton } from './DiscussionMemberForm'
 import { ArchivedBar } from './ArchivedBar'
 import { CopyButton } from './CopyButton'
@@ -98,7 +99,8 @@ async function leave(discussion: Discussion, member: DiscussionMember): Promise<
   if (await askConfirm({ message: t('DiscussionView.removeFromTheDiscussionTheirPostsWillBe', { value1: member.name }), confirm: t('ConfirmDialog.removeMember') })) await removeDiscussionMember(discussion.id, member.id)
 }
 
-function MemberChip({ member, chair, seat, onMention, leaveBlocker, onLeave }: {
+function MemberChip({ id, member, chair, seat, onMention, leaveBlocker, onLeave }: {
+  id: string
   member: DiscussionMember
   chair: boolean
   // What a review calls it, author or reviewer, where the chair label would be.
@@ -109,6 +111,7 @@ function MemberChip({ member, chair, seat, onMention, leaveBlocker, onLeave }: {
   leaveBlocker: string | null
   onLeave: (() => void) | null
 }) {
+  const permissionsSupported = useDiscussionPermissionsSupported()
   const status = MEMBER_STATUS_LABEL[member.status]
   return (
     <li className="discussion-member" data-status={member.status}>
@@ -126,6 +129,7 @@ function MemberChip({ member, chair, seat, onMention, leaveBlocker, onLeave }: {
           {status}
         </span>
       </button>
+      {permissionsSupported && onMention && <MemberPermission id={id} member={member} />}
       {onMention && <button type="button" className="icon-button discussion-member-mention" aria-label={`@${member.name}`} data-tooltip={t('DiscussionView.askOnlyThem')} onClick={onMention}>@</button>}
       {onLeave && (
         <button
@@ -581,6 +585,7 @@ export function DiscussionView({ id }: { id: string }) {
               return (
                 <MemberChip
                   key={member.id}
+                  id={id}
                   member={member}
                   chair={member.id === chairId}
                   seat={review ? (member.id === chairId ? t('DiscussionView.author') : t('DiscussionView.reviewer')) : research ? (member.id === chairId ? t('DiscussionView.chair') : t('DiscussionView.researcher')) : null}

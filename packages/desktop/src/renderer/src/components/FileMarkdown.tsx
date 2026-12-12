@@ -19,7 +19,7 @@ export function markdownFileReference(href: string, path: string): FileReference
   if (isAbsolutePath(target.path)) return target
   const relative = target.path.split(/[\\/]/).map(encodeURIComponent).join('/')
   const resolved = linkTarget(new URL(relative, `file://${urlPath(path)}`).href)
-  return resolved?.kind === 'file' ? { path: resolved.path, line: target.line } : null
+  return resolved?.kind === 'file' ? { path: resolved.path, line: target.line, ...(target.pageSuffix && { pageSuffix: target.pageSuffix }) } : null
 }
 
 const plugins = [rehypeRaw, rehypeSanitize, rehypeHighlight]
@@ -30,7 +30,7 @@ export function FileMarkdown({ text, file, scope, theme = 'default', packs = [],
       pre: ({ children }) => <pre className="code__pre">{children}</pre>,
       a: ({ href, children, title }) => {
         const reference = href ? markdownFileReference(href, file.path) : null
-        if (reference) return <button type="button" className="chat-link" title={reference.path} onClick={() => void showChatFile(scope, reference)}>{children}</button>
+        if (reference) return <button type="button" className="chat-link" title={reference.path} onClick={() => void showChatFile(scope, reference, 'link')}>{children}</button>
         return <a href={href} title={title} target={href?.startsWith('#') ? undefined : '_blank'} rel="noreferrer">{children}</a>
       },
       img: ({ src, alt, width, height }) => {

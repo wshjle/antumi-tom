@@ -1,7 +1,8 @@
 import { t } from './i18n'
-import type { ResolvedFile } from '@antumi/protocol'
+import { isPreviewPage, type ResolvedFile } from '@antumi/protocol'
+import { openFileInBrowser } from './browser-state'
 import { perform, showFilesPanel, showError, useCore } from './core-store'
-import { canRevealFile, focusPanelWindow, openFile, revealFile, sendPanelCommand } from './desktop-bridge'
+import { backendAccess, canBrowseLocalFiles, canRevealFile, focusPanelWindow, openFile, revealFile, sendPanelCommand } from './desktop-bridge'
 import { fileCandidates, type FileReference } from './file-links'
 import { fileScopeKey, fileScopeParams, openedFile, revealedFolder, updateFileTabs, type FileScope } from './file-tabs'
 
@@ -25,13 +26,13 @@ function filesAreOut(): boolean {
   return useCore.getState().panelWindows.includes('files')
 }
 
-export function showResolvedFile(scope: FileScope, file: ResolvedFile, line: number | null): void {
+export function showResolvedFile(scope: FileScope, file: ResolvedFile, line: number | null, pageSuffix?: string): void {
   if (filesAreOut()) {
-    sendPanelCommand('files', { type: 'open-file', scope: wireScope(scope), file, line })
+    sendPanelCommand('files', { type: 'open-file', scope: wireScope(scope), file, line, pageSuffix })
     focusPanelWindow('files')
     return
   }
-  updateFileTabs(fileScopeKey(scope), (state) => openedFile(state, file, line))
+  updateFileTabs(fileScopeKey(scope), (state) => openedFile(state, file, line, pageSuffix))
   showFilesPanel(scope)
 }
 
@@ -53,10 +54,26 @@ export async function resolveChatFile(scope: FileScope, reference: FileReference
   })
 }
 
-export async function showChatFile(scope: FileScope, reference: FileReference): Promise<void> {
+// A browser file URL names a file on the desktop. A grant for a single external file
+// permits only its sandboxed preview, not a browser tab with access to its neighbours.
+async function openChatPage(conversationId: string, file: ResolvedFile, suffix?: string): Promise<boolean> {
+  const { rpc } = useCore.getState()
+  if (!rpc?.features.includes('browser') || !canBrowseLocalFiles() || (await backendAccess()).where) return false
+  const access = await rpc.call('previews.check', { conversationId, path: file.path }).catch(() => null)
+  if (!access || access.external || rpc !== useCore.getState().rpc) return false
+  return openFileInBrowser(file.path, conversationId, suffix)
+}
+
+export async function showChatFile(scope: FileScope, reference: FileReference, origin: 'file' | 'link' = 'file'): Promise<void> {
   if (filePreviewSupported()) {
     const found = await resolveChatFile(scope, reference)
-    if (found) showResolvedFile(scope, found, reference.line)
+    if (!found) return
+    if (origin === 'link' && reference.line === null && scope.conversationId && found.kind === 'file' &&
+        isPreviewPage(found.path) && useCore.getState().rpc?.features.includes('scoped-agent-previews')) {
+      if (await openChatPage(scope.conversationId, found, reference.pageSuffix)) return
+      return showResolvedFile(scope, found, null, reference.pageSuffix ?? '')
+    }
+    showResolvedFile(scope, found, reference.line)
   } else if (canRevealFile()) {
     if (await revealFile(fileCandidates(reference.path, scope.roots))) return
     const found = useCore.getState().rpc?.features.includes('find-file')

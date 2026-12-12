@@ -2,7 +2,8 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createRpcClient, Task, type RpcConnection } from '@antumi/protocol'
-import { ChatMarkdown } from './ChatMarkdown'
+import { ChatMarkdown, ChatRoots } from './ChatMarkdown'
+import { ChatFilesContext } from './ChatContextMenu'
 import { TaskPlanCard } from './TaskPlanCard'
 import { FileMarkdown } from './FileMarkdown'
 import { usePreferences } from '../preferences'
@@ -91,6 +92,38 @@ describe('Markdown themes in conversations and plans', () => {
 })
 
 describe('chat link presentation', () => {
+  it('offers the browser for HTML links, preserving source references and file menu targets', () => {
+    const roots = ['/repo', '/other']
+    const rpc: RpcConnection = { ...createRpcClient(() => {}), features: ['file-preview', 'browser', 'scoped-agent-previews'], closed: Promise.resolve(), close() {} }
+    useCore.setState({ rpc })
+    const desktop = window.antumi
+    Object.assign(window, { antumi: { browserShow: vi.fn() } })
+    try {
+      const path = './ci-artifacts/lele-ui/compare.html'
+      const reply = (text: string, streaming = false) => renderToStaticMarkup(createElement(ChatRoots.Provider, { value: roots },
+        createElement(ChatFilesContext.Provider, { value: { conversationId: 'chat', roots, inspector: 'conversation' } },
+          createElement(ChatMarkdown, { text, highlight: !streaming, visualization: { conversationId: 'chat', stageId: 'stage' } }))))
+      const html = reply(`**[查看 18 个界面的实机截图对照](${path})**\n\n[源码](${path}#L3) · \`${path}\` · [脚本](app.js)`)
+      expect(html).toContain(`data-file-path="${path}">查看 18 个界面的实机截图对照</button>`)
+      expect(html.match(/在内置浏览器里打开/g)).toHaveLength(1)
+      expect(html).toContain(`data-file-path="${path}" data-file-line="3"`)
+      expect(html).toContain(`class="chat-file-link" title="预览 ${path}"`)
+      expect(html).not.toContain('file://')
+      for (const streaming of [true, false]) {
+        for (const href of ['file:///repo/Demo.HTM', '/repo/preview.html#results', 'sandbox:/repo/preview.html']) {
+          const link = reply(`[\`index.html\`](${href})`, streaming)
+          expect(link).toContain('在内置浏览器里打开')
+          expect(link).toContain('<code>index.html</code>')
+          expect(link.match(/<button/g)).toHaveLength(1)
+          expect(link).not.toContain('href=')
+        }
+      }
+    } finally {
+      Object.assign(window, { antumi: desktop })
+      useCore.setState({ rpc: null })
+    }
+  })
+
   it.each([true, false])('resolves drive links using the connected backend platform (Windows: %s)', (windows) => {
     const rpc: RpcConnection = {
       ...createRpcClient(() => {}), home: { path: windows ? 'D:/Users/me' : '/home/me', windows },

@@ -4,7 +4,7 @@ import { isPreviewPage, previewLayout, type ChatImage, type ChatToolStatus, type
 import { useImageUrl } from '../attachment-images'
 import { openFileInBrowser } from '../browser-state'
 import { useBrowserSupported } from '../core-store'
-import { canRevealFile, revealFile } from '../desktop-bridge'
+import { canBrowseLocalFiles, canRevealFile, revealFile } from '../desktop-bridge'
 import { authorizePreview, previewCanRetry, useAgentPreviews, type PreviewAccess } from '../agent-preview'
 import { LocalImageViewer } from './ChatMarkdown'
 import { ChatPaths } from './ChatToolCard'
@@ -122,7 +122,7 @@ export function ChatPreviewSet({ conversationId, name, status, title, files, lay
   layout: PreviewLayout | null
 }) {
   const shorten = useContext(ChatPaths)
-  const browserSupported = useBrowserSupported()
+  const browserSupported = useBrowserSupported() && canBrowseLocalFiles()
   const placed = previewLayout(files.map((file) => file.path), layout)
   const pictures = files.every((file) => !isPreviewPage(file.path))
   const [view, setView] = useState<PreviewLayout | 'wipe'>(placed)

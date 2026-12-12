@@ -1,12 +1,13 @@
 import { getLocale, t, tr } from '../i18n'
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { checkEditReference, checkEditStart, START_HEAD, type RepoStartOptions, type Task, type TaskRepo } from '@antumi/protocol'
+import { checkEditReference, checkEditStart, checkEditWorktree, START_HEAD, type RepoStartOptions, type Task, type TaskRepo } from '@antumi/protocol'
 import { perform, updateTask, useCore, useTaskStartSupported } from '../core-store'
 import { dayAndTime, reasonText } from '../labels'
 import { fallbackText, pickedText, shortRef, START_NOTE_TEXT } from '../task-starts'
 import { CheckIcon, ChevronDownIcon } from './icons'
 import { Popover } from './Popover'
 import { projectName } from './ProjectPicker'
+import { TaskWorktreeChoice } from './TaskWorktreeChoice'
 
 // Tasks by the branch they made, so a dependency's branch can go by its task's title.
 function useBranchTasks(): ReadonlyMap<string, Task> {
@@ -180,6 +181,8 @@ export function TaskStarts({ task }: { task: Task }) {
   const supported = useTaskStartSupported()
   const launching = useCore((s) => s.startingTasks.includes(task.id))
   const referable = useCore((s) => s.rpc?.features.includes('task-references') ?? false)
+  const worktreeEditable = useCore((s) => s.rpc?.features.includes('task-worktree-edit') ?? false)
+  const [saving, setSaving] = useState(false)
   const [options, setOptions] = useState<readonly RepoStartOptions[]>([])
   // Read again when what they depend on changes: the repos, their branches, the dependencies.
   const key = `${task.repos.map((repo) => `${repo.path}\n${repo.branch ?? ''}`).join('\n')}\n${task.dependsOn.join(',')}`
@@ -196,6 +199,14 @@ export function TaskStarts({ task }: { task: Task }) {
 
   if (!supported) return null
   const named = task.repos.length > 1
+  const primary = options.find((option) => option.path === task.repos[0]?.path)
+  // A multi-project task with a plain primary folder may still need to switch back to in-place.
+  const showChoice = worktreeEditable && !checkEditWorktree(task) && (primary?.git || (named && task.worktree !== false))
+  const changeWorktree = async (worktree: boolean) => {
+    setSaving(true)
+    try { await updateTask(task.id, { worktree }) }
+    finally { setSaving(false) }
+  }
   const rows = task.repos.flatMap((repo, index) => {
     const option = options.find((each) => each.path === repo.path)
     const additional = referable && index > 0
@@ -211,11 +222,14 @@ export function TaskStarts({ task }: { task: Task }) {
     if (!option || repo.branch || (!option.git && !additional)) return []
     return [<StartPicker key={repo.path} task={task} repo={repo} option={option} named={named} additional={additional && !repo.worktreePath} />]
   })
-  if (rows.length === 0) return null
+  if (!showChoice && rows.length === 0) return null
   return (
     <>
       <dt>{t('TaskStarts.startingPoint')}</dt>
-      <dd className="task-starts" data-named={named || undefined}>{rows}</dd>
+      <dd className="task-starts" data-named={named || undefined}>
+        {showChoice && <TaskWorktreeChoice checked={task.worktree !== false} disabled={launching || saving} onChange={changeWorktree} />}
+        {rows}
+      </dd>
     </>
   )
 }

@@ -7,6 +7,7 @@ import { AgentProfile, MAX_MEMORY_CHARS, MEMORY_NOTE_TOOL, type Conversation } f
 import { AgentMemoryNotes, MEMORY_NOTE_FRESH_MS, memoryLine, memoryNote } from './agent-memory-note'
 import { AgentMemoryService, type MemoryDeps } from './agent-memory-service'
 import { AgentMemoryStore } from './agent-memory-store'
+import { CODEX_PREVIEW_NOTE } from './agents/codex/codex-command'
 import { AgentProfileService } from './agent-profile-service'
 import { AgentProfileStore } from './agent-profile-store'
 import { AttachmentStore } from './attachment-store'
@@ -106,7 +107,7 @@ describe('the notes an agent starts with', () => {
     return starting
   }
   // The conversations the daemon's agents now belong to. tools: with Antumi's MCP server, and the
-  // to-dos off, so that the memory's note is all an agent is told beyond its profile.
+  // to-dos off, leaving the profile, memory and any adapter-specific note.
   function serve(tools = true): ConversationService {
     const next = new ConversationService(conversations, daemon, path.join(root, 'sessions'), () => {}, registry, new AttachmentStore(path.join(root, 'attachments')),
       tools ? (id) => ({ command: 'node', args: ['mcp.mjs', '--conversation', id] }) : null)
@@ -150,20 +151,21 @@ describe('the notes an agent starts with', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  it.each(['claude', 'codex'] as const)('gives %s a saved agent\'s notes in its own conversation, a delegation to it and a squad member that names it', async (agent) => {
+  it.each([['claude', ''], ['codex', CODEX_PREVIEW_NOTE]] as const)('gives %s a saved agent\'s notes in its own conversation, a delegation to it and a squad member that names it', async (agent, preview) => {
     const profile = as(agent)
     const plain = await opens(agent, chats.create(agent, [project]))
-    expect(told()).toBe('')
+    expect(told()).toBe(preview)
     const expected = [AS_REVIEWER, memoryNote(memories.inUse({ profileId: reviewer.id, project }), undefined, true)].join('\n\n')
     expect(expected).toContain('(通用) 结论先行')
     expect(expected).toContain('(本项目) 这个仓库用 pnpm')
     expect(expected.endsWith(`${REFERENCE}\n\n${SAVING}`)).toBe(true)
     await opens(agent, chats.create(agent, [project], false, { profile }))
-    expect(told()).toBe(expected)
+    const prompt = [expected, preview].filter(Boolean).join('\n\n')
+    expect(told()).toBe(prompt)
     await opens(agent, chats.create(agent, [project], false, { profile, parentId: plain.id, callId: randomUUID(), readOnly: true }))
-    expect(told()).toBe(expected)
+    expect(told()).toBe(prompt)
     await opens(agent, chats.create(agent, [project], false, { profile }, null, randomUUID(), null, { runId: randomUUID(), readOnly: false }))
-    expect(told()).toBe(expected)
+    expect(told()).toBe(prompt)
   })
 
   it.each(['claude', 'codex'] as const)('gives %s none in a plain conversation, an agent called as it is, an inline member or a group chat', async (agent) => {

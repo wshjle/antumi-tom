@@ -26,7 +26,7 @@ export type AgentDescriptor = {
   // What it ran on before it had a choice: a stage that recorded none, and an install from then.
   legacyBackend?: string
   defaultStartMode: ChatPermissionMode
-  // What it runs in as a member of a group chat: it reads the projects and answers in words, and
+  // The default for a member of a group chat: it reads the projects and answers in words, and
   // changes nothing. A conversation opened to look into an inbox issue starts in it too.
   discussionMode: ChatPermissionMode
   // What it works in as a squad's leader or read-only member: its folders stay read-only whatever

@@ -69,6 +69,15 @@ it('opens SVG in preview, remembers a source choice, and honors source line navi
   expect(openedFile(opened, svg, 5).tabs[0]).toMatchObject({ preview: false, line: 5 })
 })
 
+it('only requests an HTML preview for an explicit page link and preserves the URL suffix', () => {
+  const html = { ...file, path: '/project/Review.HTM', relative: 'Review.HTM' }
+  const page = openedFile(EMPTY_FILE_TABS, html, null, '#detail')
+  expect(page.tabs[0]).toMatchObject({ preview: true, pageSuffix: '#detail' })
+  expect(openedFile(page, html, null, '').tabs[0]?.preview).toBe(true)
+  expect(openedFile(page, html, null).tabs[0]?.preview).toBe(false)
+  expect(openedFile(page, html, 5).tabs[0]).toMatchObject({ preview: false, line: 5 })
+})
+
 it('moves open files and unsaved text with a snapshot', () => {
   updateFileTabs('scope', (state) => openedFile(state, file, 4))
   keepFileDraft('scope', file.path, { text: 'next', base: 'was', mtimeMs: 10 })

@@ -11,6 +11,17 @@ describe('chatCommand', () => {
     expect(chatCommand('codex', null, false, null, []).args).toEqual(['app-server'])
   })
 
+  it.each([false, true])('tells Codex how to deliver pages and screenshots with Antumi tools (resume: %s)', (resume) => {
+    const mcp = { command: 'node', args: ['mcp.mjs'] }
+    const args = chatCommand('codex', resume ? 'session' : null, resume, null, [], { mcp, todos: false }).args
+    const notes = args.filter((arg) => arg.startsWith('developer_instructions='))
+    expect(notes).toHaveLength(1)
+    expect(notes[0]).toContain('show_preview')
+    expect(notes[0]).toContain('Markdown')
+    expect(notes[0]).not.toContain('user_todo')
+    expect(chatCommand('codex', null, false, null, [], { userMcp: [{ ...mcp, type: 'stdio', name: 'other' }] }).args.join(' ')).not.toContain('show_preview')
+  })
+
   it('starts Claude with what the conversation chose, and bypass only when allowed now', () => {
     const args = chatCommand('claude', 'session-1', true, null, [], { preferred: { permissionMode: 'plan', model: 'sonnet', effort: 'high' } }).args
     expect(args).toEqual(expect.arrayContaining(['--permission-mode', 'plan', '--model', 'sonnet', '--effort', 'high', '--resume', 'session-1']))

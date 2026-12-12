@@ -4,6 +4,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { zstdCompressSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { previewRequest } from '@antumi/protocol'
 import { codexTranscript, codexTranscripts } from './codex-transcripts'
 
 const THREAD = '01a15e1a-0a9c-7c41-a755-ab1f2e3ed8d3'
@@ -35,6 +36,19 @@ const LINES = [
 ].map((line) => JSON.stringify(line))
 
 describe('codexTranscript', () => {
+  it.each(['McpToolCall', 'DynamicToolCall'])('imports the entire %s preview without lifting the limit on other tools', (type) => {
+    const files = Array.from({ length: 18 }, (_, i) => ({ path: `/repo/${'nested/'.repeat(32)}${i}.png`, title: String(i) }))
+    const call = { type, server: 'antumi', tool: 'show_preview', arguments: { files, layout: 'grid' }, status: 'completed' }
+    const lines = [
+      meta(), event(1, { type: 'task_started', turn_id: 't1' }),
+      done(2, 't1', { ...call, id: 'preview' }), done(3, 't1', { ...call, id: 'other', tool: 'unrelated' }),
+      event(4, { type: 'task_complete', turn_id: 't1' })
+    ].map((line) => JSON.stringify(line))
+    const [preview, other] = codexTranscript(lines).entries.flatMap(({ item }) => item.kind === 'tool' ? [item] : [])
+    expect(previewRequest(preview?.input, '')).toEqual({ title: null, files, layout: 'grid' })
+    expect(other?.input).toContain('已截断')
+  })
+
   it('shows each turn from the items it reported, the instructions left out', () => {
     const { entries, messages } = codexTranscript(LINES)
     expect(entries.map((entry) => [entry.item.kind, entry.item.id])).toEqual([

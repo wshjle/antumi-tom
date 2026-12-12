@@ -7,7 +7,7 @@ import rehypeHighlight from 'rehype-highlight'
 import { protectMathInMarkdown, remarkPlugins, splitCarouselSlides } from '../markdown-syntax'
 import { remarkChatLinks } from '../markdown-links'
 import { perform, showError, useCore, useFindFileSupported } from '../core-store'
-import { canRevealFile, revealFile } from '../desktop-bridge'
+import { canBrowseLocalFiles, canRevealFile, revealFile } from '../desktop-bridge'
 import { fileCandidates, fileReference, isAbsolutePath, isImagePath, linkTarget, previewUrl, type FileReference, type LinkTarget } from '../file-links'
 import { CopyButton } from './CopyButton'
 import { ChatCodeRun, ChatRunnable } from './ChatCodeRun'
@@ -17,7 +17,7 @@ import { FILE_MANAGER, showChatFile, useFilePreviewSupported } from '../file-act
 import { useChatFiles } from './ChatContextMenu'
 import { ImageViewer, type ViewerImage } from './ImageViewer'
 import { ArrowLeftIcon, ArrowRightIcon, ExternalIcon } from './icons'
-import { codexVisualizations, conversationReferenceId } from '@antumi/protocol'
+import { codexVisualizations, conversationReferenceId, isPreviewPage } from '@antumi/protocol'
 import { ConversationReferenceLink } from './ConversationReferenceLink'
 import { usePreferences } from '../preferences'
 import { MarkdownSurface } from './MarkdownSurface'
@@ -26,18 +26,28 @@ import { ChatVisualization, type VisualizationScope } from './ChatVisualization'
 // The folders a conversation works in, the primary first: where a file a reply names is looked for.
 export const ChatRoots = createContext<readonly string[]>([])
 
-// Files open in the chat inspector; outside a chat, or on older cores, they are revealed.
+// A filename used as a link label must not become a second button inside that link.
+const LinkLabel = createContext(false)
+
+// Only an explicit page link asks to run HTML. Code and line references point at the source.
 function FileLink({ reference, code = true, children }: { reference: FileReference; code?: boolean; children: ReactNode }) {
   const roots = useContext(ChatRoots)
   const searchable = useFindFileSupported()
   const scope = useChatFiles()
   const supported = useFilePreviewSupported()
+  const browser = useCore((s) => !code && reference.line === null && isPreviewPage(reference.path) &&
+    s.rpc?.features.includes('browser') && s.rpc.features.includes('scoped-agent-previews'))
   const candidates = fileCandidates(reference.path, roots)
   if ((!canRevealFile() && !(scope && supported)) || candidates.length === 0) return code ? <code>{children}</code> : <>{children}</>
   // A reply from a former workspace must keep resolving relative paths there.
   const target = scope && roots !== scope.roots && candidates.length === 1 ? { ...reference, path: candidates[0]! } : reference
+  const title = !scope || !supported
+    ? t('ChatMarkdown.showIn', { FILE_MANAGER: FILE_MANAGER(), value2: reference.path })
+    : browser && canBrowseLocalFiles()
+      ? `${t('ChatPreviewCard.openAtFullSizeInTheBuiltIn')}\n${reference.path}`
+      : t('ChatMarkdown.preview', { value1: reference.path, value2: reference.line ? `:${reference.line}` : '' })
   const reveal = async () => {
-    if (scope) return showChatFile(scope, target)
+    if (scope) return showChatFile(scope, target, code ? 'file' : 'link')
     if (await revealFile(candidates)) return
     const found = searchable && roots.length > 0 && !isAbsolutePath(reference.path)
       ? await perform((rpc) => rpc.call('projects.findFile', { roots: [...roots], path: reference.path }))
@@ -49,7 +59,7 @@ function FileLink({ reference, code = true, children }: { reference: FileReferen
     <button
       type="button"
       className={code ? 'chat-file-link' : 'chat-link'}
-      title={scope && supported ? t('ChatMarkdown.preview', { value1: reference.path, value2: reference.line ? `:${reference.line}` : '' }) : t('ChatMarkdown.showIn', { FILE_MANAGER: FILE_MANAGER(), value2: reference.path })}
+      title={title}
       data-file-path={target.path}
       data-file-line={reference.line ?? undefined}
       onClick={() => void reveal()}
@@ -197,7 +207,7 @@ function languageOf(code: HastElement | undefined): string | null {
 // opens a new window, which main hands to the browser for http(s) and refuses otherwise; a file's
 // link and image are Antumi's to show. A code block carries its language and a copy button above it.
 const components: Components = {
-  a: ({ node: _node, href, title, className, children }) => <ChatLink href={href} title={title} className={className}>{children}</ChatLink>,
+  a: ({ node: _node, href, title, className, children }) => <ChatLink href={href} title={title} className={className}><LinkLabel.Provider value={true}>{children}</LinkLabel.Provider></ChatLink>,
   img: ({ node: _node, src, alt }) => <ReplyImage src={typeof src === 'string' ? src : undefined} alt={alt} />,
   p: ({ node, ...props }) => (
     <>
@@ -213,11 +223,12 @@ const components: Components = {
   ),
   // Inline code is a string with no newline and no language; a block's always ends in one.
   code: ({ node: _node, className, children, ...props }) => {
+    const label = useContext(LinkLabel)
     if (className === 'language-math-inline' || className === 'language-math-display') {
       const tex = typeof children === 'string' ? children : Array.isArray(children) ? children.map(String).join('') : ''
       return <ChatMath tex={tex} display={className === 'language-math-display'} />
     }
-    const reference = !className && typeof children === 'string' && !children.includes('\n') ? fileReference(children) : null
+    const reference = !label && !className && typeof children === 'string' && !children.includes('\n') ? fileReference(children) : null
     return reference ? <FileLink reference={reference}>{children}</FileLink> : <code className={className} {...props}>{children}</code>
   },
   pre: ({ node, ...props }) => {

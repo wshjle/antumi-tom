@@ -2370,6 +2370,19 @@ export class ConversationService {
     this.store.setChatOptions(id, { [agent]: { ...chosen[agent], [option]: value } })
   }
 
+  async setDiscussionPermission(id: string, permissionMode: ChatPermissionMode): Promise<void> {
+    const conversation = this.get(id)
+    if (!conversation.discussionId) throw new Rejection('discussion-member-not-found')
+    const { agent, chatOptions } = conversation
+    await this.validateStartOptions(agent, { permissionMode, model: chatOptions?.model, requirePermissionMode: true }, this.catalogProvider(conversation, agent))
+    const current = this.get(id)
+    if (current.starting || (current.chat && current.chat.turn !== 'idle')) throw new Rejection('discussion-member-busy')
+    // Some backends bind the sandbox and bypass authorization at process startup.
+    if (current.sessionId) await this.stop(id)
+    this.store.setChatOptions(id, { permissionMode, allowBypass: permissionMode === 'bypass' })
+    this.changed(this.get(id))
+  }
+
   // A member or the leader follows its run's mode when the user switches it: at once if its agent runs, else
   // from its next start. Not the user's to call on the member itself (see setOption).
   async followSquadMode(id: string, mode: string, allowBypass = false): Promise<void> {

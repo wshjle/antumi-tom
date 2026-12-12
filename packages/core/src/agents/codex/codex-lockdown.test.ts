@@ -34,6 +34,7 @@ describe('Codex channel launch', () => {
       'mcp_servers.antumi={command="node",args=["mcp.mjs","--tool-set","channel"],enabled_tools=["project_read"],default_tools_approval_mode="approve",env={"ELECTRON_RUN_AS_NODE"="1"}}'
     ]))
     expect(command.args).toContain('features.code_mode=false')
+    expect(command.args.join(' ')).not.toContain('show_preview')
     expect(command.args).not.toContain('features.code_mode_host=false')
   })
 

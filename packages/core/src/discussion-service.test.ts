@@ -337,6 +337,32 @@ describe('DiscussionService', () => {
     expect(existsSync(stored(shared.id))).toBe(false)
   })
 
+  it('keeps permissions separate through creation, joining and switching between turns', async () => {
+    const input = fields()
+    input.members[0]!.permissionMode = 'bypass'
+    input.members[1]!.permissionMode = 'ask'
+    const group = await discussions.create(input)
+    await expect(discussions.setPermissionMode(group.id, group.members[0]!.id, 'ask')).rejects.toMatchObject({ reason: 'discussion-member-busy' })
+    await until(() => state(group.id) === 'done')
+    const first = group.members[0]!
+    expect(discussions.get(group.id).members.map((member) => member.permissionMode)).toEqual(['bypass', 'ask', 'plan'])
+    expect(conversations.allowsBypass(first.conversationId)).toBe(true)
+    expect(conversations.allowsBypass(group.members[1]!.conversationId)).toBe(false)
+    expect(prompts(group, 'Ann')[0]).toContain('仅在用户明确要求')
+    expect(prompts(group, 'Cid')[0]).toContain('这是只读讨论')
+    const added = await discussions.addMember(group.id, { agent: 'claude', name: 'Dan', permissionMode: 'bypass' })
+    expect(added.members.at(-1)?.permissionMode).toBe('bypass')
+    await expect(discussions.setPermissionMode(group.id, first.id, 'readOnly')).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+    const changed = await discussions.setPermissionMode(group.id, first.id, 'ask')
+    expect(changed.members[0]?.permissionMode).toBe('ask')
+    expect(conversations.allowsBypass(first.conversationId)).toBe(false)
+    await discussions.setPermissionMode(group.id, first.id, 'bypass')
+    expect(conversations.allowsBypass(first.conversationId)).toBe(true)
+    await discussions.post(group.id, 'More?', [first.id])
+    await until(() => prompts(group, 'Ann').some((text) => text.includes('More?')))
+    expect(conversations.get(first.conversationId).chatOptions?.permissionMode).toBe('bypass')
+  })
+
   it('starts each member read-only, and keeps their conversations out of the list and search', async () => {
     const discussion = await discussions.create(fields())
     await until(() => state(discussion.id) === 'done')
@@ -457,6 +483,7 @@ describe('DiscussionService', () => {
     const archived = await discussions.setArchived(discussion.id, true)
     expect(archived.archivedAt).toEqual(expect.any(Number))
     expect(archived.members.map((member) => conversations.get(member.conversationId).sessionId)).toEqual([null, null, null])
+    await expect(discussions.setPermissionMode(discussion.id, discussion.members[0]!.id, 'bypass')).rejects.toMatchObject({ reason: 'discussion-archived' })
     await expect(discussions.post(discussion.id, 'more?')).rejects.toMatchObject({ reason: 'discussion-archived' })
     await expect(discussions.newTopic(discussion.id, 'Another')).rejects.toMatchObject({ reason: 'discussion-archived' })
     await expect(discussions.control(discussion.id, 'nextRound')).rejects.toMatchObject({ reason: 'discussion-archived' })

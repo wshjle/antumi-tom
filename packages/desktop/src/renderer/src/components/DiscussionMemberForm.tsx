@@ -1,12 +1,13 @@
 import { t, tr } from '../i18n'
 import { useCallback, useState } from 'react'
-import { checkAddDiscussionMember, MAX_DISCUSSION_MEMBERS, type AgentKind, type Discussion } from '@antumi/protocol'
+import { checkAddDiscussionMember, MAX_DISCUSSION_MEMBERS, type AgentKind, type ChatPermissionMode, type Discussion } from '@antumi/protocol'
 import { resolveModel, useAgentCatalog } from '../agent-models'
 import { addDiscussionMember, defaultMemberName } from '../discussions'
 import { useInstalledAgents } from '../installed-agents'
 import { agentLabel } from '../labels'
 import { providerFor } from '../model-provider-choice'
 import { useCore, useDiscussionModelProvidersSupported } from '../core-store'
+import { DiscussionPermission, useDiscussionPermissionsSupported } from './DiscussionPermission'
 import { effortLabel } from './ChatOptionsBar'
 import { ChatModelPicker, ChatPicker } from './ChatPicker'
 import { AgentIcon } from './icons'
@@ -26,9 +27,11 @@ function MemberForm({ discussion, onDone }: { discussion: Discussion; onDone: ()
   const [modelProvider, setModelProvider] = useState<string | undefined>()
   const [model, setModel] = useState<string | undefined>()
   const [effort, setEffort] = useState<string | undefined>()
+  const [permissionMode, setPermissionMode] = useState<ChatPermissionMode>()
   const [name, setName] = useState<string | null>(null)
   const [role, setRole] = useState('')
   const [busy, setBusy] = useState(false)
+  const permissionsSupported = useDiscussionPermissionsSupported()
   const providersSupported = useDiscussionModelProvidersSupported()
   const providers = useCore((state) => state.modelProviders)
   const provider = providersSupported ? providerFor(providers, modelProvider, agent) : null
@@ -41,6 +44,7 @@ function MemberForm({ discussion, onDone }: { discussion: Discussion; onDone: ()
     if (busy || taken || !shownName.trim()) return
     setBusy(true)
     const added = await addDiscussionMember(discussion.id, {
+      ...(permissionsSupported && permissionMode ? { permissionMode } : {}),
       agent, name: shownName.trim(), role: role.trim(),
       ...(modelProvider ? { modelProvider } : {}),
       ...(model ? { model } : {}), ...(resolved.effort ? { effort: resolved.effort } : {})
@@ -62,7 +66,7 @@ function MemberForm({ discussion, onDone }: { discussion: Discussion; onDone: ()
           options={installed.map((each) => ({ value: each, label: agentLabel(each), icon: <AgentIcon agent={each} /> }))}
           onChange={(value) => {
             const next = installed.find((each) => each === value)
-            if (next) { setAgent(next); setModelProvider(undefined); setModel(undefined); setEffort(undefined) }
+            if (next) { setAgent(next); setPermissionMode(undefined); setModelProvider(undefined); setModel(undefined); setEffort(undefined) }
           }}
         />
         {providersSupported && <ProviderPicker
@@ -70,7 +74,7 @@ function MemberForm({ discussion, onDone }: { discussion: Discussion; onDone: ()
           value={modelProvider ?? null}
           placement="below"
           disabled={busy}
-          onChange={(next) => { setModelProvider(next ?? undefined); setModel(undefined); setEffort(undefined) }}
+          onChange={(next) => { setModelProvider(next ?? undefined); if (permissionMode === 'auto') setPermissionMode(undefined); setModel(undefined); setEffort(undefined) }}
         />}
         {catalog?.models.length ? (
           <ChatModelPicker
@@ -80,10 +84,14 @@ function MemberForm({ discussion, onDone }: { discussion: Discussion; onDone: ()
             model={resolved.model?.id ?? null}
             effort={resolved.effort ?? null}
             disabled={busy}
-            onModel={setModel}
+            onModel={(next) => {
+              setModel(next)
+              if (permissionMode === 'auto' && !catalog.models.find((each) => each.id === next)?.autoMode) setPermissionMode(undefined)
+            }}
             onEffort={setEffort}
           />
         ) : null}
+        {permissionsSupported && <DiscussionPermission agent={agent} model={resolved.model} value={permissionMode} disabled={busy} onChange={setPermissionMode} />}
       </div>
       <label className="discussion-member-form-field">
         <span>{t('DiscussionDraft.nameForMentions')}</span>
