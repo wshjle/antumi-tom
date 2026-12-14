@@ -151,6 +151,7 @@ export class AcpDriver implements ChatDriver {
   private readonly fileContents = new Map<string, string>()
   private readonly proposedContents = new Map<string, Array<{ path: string; text: string }>>()
   private readonly toolWrites = new Map<string, string[]>()
+  private readonly deferredTools = new Set<string>()
   private readonly todos: AcpTodos | undefined
   private initialized = false
   private authenticated = false
@@ -1150,6 +1151,7 @@ export class AcpDriver implements ChatDriver {
         this.sessionCost = cost.amount
         if (this.turn) this.turnCostReported = true
       }
+      if (this.turn) this.settleDeferredTools(at)
       return
     }
 
@@ -1181,6 +1183,7 @@ export class AcpDriver implements ChatDriver {
       return
     }
     if (update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk') {
+      this.settleDeferredTools(at)
       if (update.messageId) this.replied(update.messageId)
       const text = Content.safeParse(update.content).data?.text ?? ''
       const kind = update.sessionUpdate === 'agent_message_chunk' ? 'assistant' : 'reasoning'
@@ -1277,6 +1280,8 @@ export class AcpDriver implements ChatDriver {
     const task = subagent ? z.looseObject({ description: z.string().optional() }).safeParse(update.rawInput).data : undefined
     const timing = subagent ? z.looseObject({ durationMs: z.number() }).safeParse(update.rawOutput).data : undefined
     const status = update.status === 'completed' ? 'done' : update.status === 'failed' ? 'failed' : old?.status ?? 'running'
+    const deferred = Boolean(this.dialect.defersToolCompletion?.({ toolCallId: update.toolCallId, kind: update.kind, name: update.name, title: update.title, resolvedName: name }))
+    if (update.sessionUpdate === 'tool_call' && !deferred) this.settleDeferredTools(at, update.toolCallId)
     const reported = update.rawOutput !== undefined || (this.dialect.streamsInputInContent && terminalUpdate)
       ? this.dialect.toolOutput?.(update.rawOutput, { status: update.status, name, contentText: output.text })
       : undefined
@@ -1311,6 +1316,27 @@ export class AcpDriver implements ChatDriver {
       ...(allImages.length ? { images: allImages } : old?.images ? { images: old.images } : {}),
       ...(name === 'commandExecution' && (status === 'done' || status === 'failed') ? { execution: { status: status === 'done' ? 'completed' as const : 'failed' as const, exitCode } } : old?.execution ? { execution: old.execution } : {})
     }, at)
+    if (status === 'done' || status === 'failed') this.deferredTools.delete(update.toolCallId)
+    else if (deferred) this.deferredTools.add(update.toolCallId)
+  }
+
+  private hasPendingApproval(toolCallId: string): boolean {
+    const toolItemId = `tool:${toolCallId}`
+    for (const pending of this.pending.values()) {
+      const item = this.items.get(pending.itemId)
+      if (item?.kind === 'approval' && item.toolItemId === toolItemId) return true
+    }
+    return false
+  }
+
+  private settleDeferredTools(at: number, exceptToolCallId?: string): void {
+    if (!this.deferredTools.size) return
+    for (const toolCallId of [...this.deferredTools]) {
+      if (toolCallId === exceptToolCallId || this.hasPendingApproval(toolCallId)) continue
+      const item = this.items.get(`tool:${toolCallId}`)
+      if (item?.kind === 'tool' && item.status === 'running') this.items.put({ ...item, status: 'done' }, at)
+      this.deferredTools.delete(toolCallId)
+    }
   }
 
   private spawned(update: z.infer<typeof Update>, parent: Subagent | null): void {
@@ -1523,6 +1549,7 @@ export class AcpDriver implements ChatDriver {
     this.lastTurnState = state
     if (state !== 'completed') this.execution = null
     this.cancelPending(at)
+    this.deferredTools.clear()
     for (const item of this.items.list()) if ((item.kind === 'assistant' || item.kind === 'reasoning') && item.streaming) this.items.put({ ...item, streaming: false }, at)
     this.items.settleTools(state === 'failed' ? 'failed' : 'interrupted', at)
     this.items.put({ id: `turn:${turn.ref}`, kind: 'turn', state, error, durationMs: at - turn.began, ...used }, at)

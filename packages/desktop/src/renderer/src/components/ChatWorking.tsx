@@ -1,6 +1,6 @@
 import { localized, t, tr } from '../i18n'
 import { useEffect, useState } from 'react'
-import type { ChatItem } from '@antumi/protocol'
+import type { ChatItem, ChatTurnActivity } from '@antumi/protocol'
 import { formatTokens, isSubagent, workedFor } from '../chat-tools'
 import { useTick } from '../chat-motion'
 import { itemKey } from '../chat-state'
@@ -14,6 +14,21 @@ type ToolItem = Extract<ChatItem, { kind: 'tool' }>
 // What kind of thing the agent is at, when nothing more specific is known.
 export type WorkingPhase = 'tools' | 'thinking' | 'replying' | 'waiting' | 'asking' | 'working'
 const PHASE: Record<WorkingPhase, string> = localized(() => ({ tools: t('ChatWorking.runningTools'), thinking: t('chatTools.thinking'), replying: t('ChatWorking.writingReply'), waiting: t('chatTools.wait'), asking: t('ChatWorking.waitingForYourAnswer'), working: t('ChatWorking.processing') }))
+
+// What kind of step the turn is at, and what it has out in the background (subagents, and
+// commands run there). Actively streaming thought or reply takes precedence over any older
+// foreground tool that an agent has not closed yet.
+export function workingStatus(items: readonly ChatItem[], turn: ChatTurnActivity | null): { phase: WorkingPhase; background: ToolItem[] } {
+  const tools = items.filter((item): item is ToolItem => item.kind === 'tool' && item.status === 'running')
+  const background = tools.filter((tool) => isSubagent(tool.name) || tool.background)
+  const last = items.at(-1)
+  const phase: WorkingPhase = turn === 'awaiting' ? 'asking'
+    : last?.kind === 'reasoning' && last.streaming ? 'thinking'
+      : last?.kind === 'assistant' && last.streaming ? 'replying'
+        : tools.some((tool) => !isSubagent(tool.name) && !tool.background) ? 'tools'
+          : tools.length > 0 ? 'waiting' : 'working'
+  return { phase, background }
+}
 
 // What the agent is at, at a glance: thinking, running a tool, writing the reply, waiting on work it
 // left in the background, or on the user. Keyed by phase, so each starts its motion afresh. The

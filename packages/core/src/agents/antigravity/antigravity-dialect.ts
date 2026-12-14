@@ -519,6 +519,10 @@ export const antigravityDialect: AcpDialect = {
   toolDescription: (_input, context) => context.rawTitle && !context.rawTitle.startsWith('Running ') && context.rawTitle !== context.title ? null : null,
   toolDiffs: synthesizeAntigravityDiffs,
   toolOutput: normalizeAntigravityOutput,
+  // agy_acp_server 1.4.1 withholds tool_call_update(completed) for synchronous `call_*` read tools
+  // (view_file) until right before end_turn; agy-cli sends real-time updates for `call_*` tools.
+  defersToolCompletion: ({ toolCallId, kind, resolvedName }) =>
+    toolCallId.startsWith('call_') && (kind === 'read' || resolvedName === 'Read'),
   createTodos: createAntigravityTodos,
   permissionPrompt: antigravityPermissionPrompt,
   startNote

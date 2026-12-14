@@ -955,4 +955,89 @@ describe('Antigravity agy-cli takeover steering', () => {
     expect(antigravity.stagePreviewRoots?.({ providerSessionId: opened.sessionId, backend: 'managed-acp', startedAt: 1 })[0]?.path)
       .toContain(path.join('brain', opened.sessionId))
   })
+
+  it('settles managed-acp call_* view_file reads once the turn moves on, without affecting pending approvals or agy-cli', () => {
+    const { driver, apply, receive, due } = start()
+    apply({ dir: 'out', at: 10, frame: driver.send('check files').logged, ref: 'ref-read' })
+    due()
+
+    // Two parallel call_* view_file calls followed by usage_update
+    receive({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: opened.sessionId, update: {
+      sessionUpdate: 'tool_call', toolCallId: 'call_1001', title: 'Running view_file', kind: 'read', status: 'in_progress',
+      rawInput: { absolute_path: '/project/a.ts' }
+    } } })
+    receive({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: opened.sessionId, update: {
+      sessionUpdate: 'tool_call', toolCallId: 'call_1002', title: 'Running view_file', kind: 'read', status: 'in_progress',
+      rawInput: { absolute_path: '/project/b.ts' }
+    } } })
+    expect(items(driver, 'tool').filter((t) => t.id === 'tool:call_1001' || t.id === 'tool:call_1002').map((t) => t.status)).toEqual(['running', 'running'])
+
+    receive({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: opened.sessionId, update: {
+      sessionUpdate: 'usage_update', used: 1000, size: 100000
+    } } })
+    expect(items(driver, 'tool').find((t) => t.id === 'tool:call_1001')?.status).toBe('done')
+    expect(items(driver, 'tool').find((t) => t.id === 'tool:call_1002')?.status).toBe('done')
+
+    // A call_* read followed by a non-deferred tool_call settles immediately, while the non-deferred tool stays running
+    receive({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: opened.sessionId, update: {
+      sessionUpdate: 'tool_call', toolCallId: 'call_1003', title: 'Running view_file', kind: 'read', status: 'in_progress',
+      rawInput: { absolute_path: '/project/c.ts' }
+    } } })
+    receive({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: opened.sessionId, update: {
+      sessionUpdate: 'tool_call', toolCallId: `${opened.sessionId}:24`, title: 'pnpm test', kind: 'execute', status: 'in_progress',
+      rawInput: { command_line: 'pnpm test' }
+    } } })
+    expect(items(driver, 'tool').find((t) => t.id === 'tool:call_1003')?.status).toBe('done')
+    expect(items(driver, 'tool').find((t) => t.id === `tool:${opened.sessionId}:24`)?.status).toBe('running')
+    receive({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: opened.sessionId, update: {
+      sessionUpdate: 'tool_call_update', toolCallId: `${opened.sessionId}:24`, status: 'completed', rawOutput: { exitCode: 0, combinedOutput: 'ok' }
+    } } })
+
+    // A call_* read awaiting permission must not be settled early
+    receive({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: opened.sessionId, update: {
+      sessionUpdate: 'tool_call', toolCallId: 'call_1004', title: 'Running view_file', kind: 'read', status: 'in_progress',
+      rawInput: { absolute_path: '/outside/secret.txt' }
+    } } })
+    receive({ jsonrpc: '2.0', id: 'perm-read', method: 'session/request_permission', params: {
+      sessionId: opened.sessionId,
+      toolCall: { toolCallId: 'call_1004', title: 'Running view_file', kind: 'read', status: 'in_progress', rawInput: { absolute_path: '/outside/secret.txt' } },
+      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }]
+    } })
+    receive({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: opened.sessionId, update: {
+      sessionUpdate: 'usage_update', used: 1100, size: 100000
+    } } })
+    expect(items(driver, 'tool').find((t) => t.id === 'tool:call_1004')?.status).toBe('running')
+    const approval = items(driver, 'approval').find((item) => item.toolItemId === 'tool:call_1004')
+    expect(approval).toBeDefined()
+    for (const frame of driver.respond(approval!.requestId, { decision: 'allow' })) apply({ dir: 'out', at: 20, frame })
+
+    // Once the reply streams, call_1004 settles; interrupting the turn afterwards keeps all settled reads done
+    receive({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: opened.sessionId, update: {
+      sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'All done.' }
+    } } })
+    expect(items(driver, 'tool').find((t) => t.id === 'tool:call_1004')?.status).toBe('done')
+    apply({ dir: 'exit', at: 30, code: 0, stderr: '' })
+    expect(items(driver, 'tool').filter((t) => t.id.startsWith('tool:call_')).every((t) => t.status === 'done')).toBe(true)
+
+    // agy-cli does not defer tool completion on call_* calls
+    const cli = new AcpDriver(antigravityAgyCliDialect, 'stage-cli', { cwd: '/project', extraDirs: [], resume: null, backend: 'agy-cli' })
+    const cliSend = (frame: unknown) => cli.apply({ dir: 'out', at: 0, frame })
+    const cliRecv = (frame: unknown) => cli.apply({ dir: 'in', at: 0, frame })
+    for (const frame of cli.due()) cliSend(frame)
+    cliRecv({ id: 'antigravity-init', result: initialized })
+    for (const frame of cli.due()) cliSend(frame)
+    cliRecv({ id: 'antigravity-auth', result: {} })
+    for (const frame of cli.due()) cliSend(frame)
+    cliRecv({ id: 'antigravity-session', result: opened })
+    for (const frame of cli.due()) cliSend(frame)
+    cli.apply({ dir: 'out', at: 1, frame: cli.send('read').logged, ref: 'ref-cli' })
+    cliRecv({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: opened.sessionId, update: {
+      sessionUpdate: 'tool_call', toolCallId: 'call_2001', title: 'Running view_file', kind: 'read', status: 'in_progress',
+      rawInput: { absolute_path: '/project/a.ts' }
+    } } })
+    cliRecv({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: opened.sessionId, update: {
+      sessionUpdate: 'usage_update', used: 500, size: 100000
+    } } })
+    expect(items(cli, 'tool').find((t) => t.id === 'tool:call_2001')?.status).toBe('running')
+  })
 })

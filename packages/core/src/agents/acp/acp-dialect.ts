@@ -110,6 +110,10 @@ export interface AcpDialect {
   // What a finished call printed and how it exited, where the agent reports them in rawOutput
   // fields of its own rather than as content; undefined leaves the output to the content.
   toolOutput?(rawOutput: unknown, context?: { status?: string; name?: string; contentText?: string }): { text: string; exitCode: number | null } | undefined
+  // Synchronous calls whose agent withholds tool_call_update(completed) until end_turn (Antigravity
+  // managed-acp 1.4.1's `call_*` read calls). Once the turn moves on without a pending approval for
+  // the call, Antumi marks it done instead of leaving it spinning or marking it interrupted on cancel.
+  defersToolCompletion?(context: { toolCallId: string; kind?: string; name?: string; title?: string; resolvedName: string }): boolean
   // A checklist carried by tools and an extension rather than ACP's standard plan update.
   createTodos?(): AcpTodos
   // Some agents carry questions and plan reviews over the standard permission request.

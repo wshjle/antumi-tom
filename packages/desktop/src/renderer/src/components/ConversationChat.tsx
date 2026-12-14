@@ -15,7 +15,7 @@ import { holdChat } from '../chat-watch'
 import { ChatDisclosureScope, ChatFindExpansion, setOpened, useDisclosure } from '../chat-disclosure'
 import { isCompaction, noticeSummary, readableNotice } from '../chat-notices'
 import { parseQuotes, withoutQuoteMarkers } from '../chat-quotes'
-import { formatTokens, isSubagent, thoughtFor, workedFor } from '../chat-tools'
+import { formatTokens, thoughtFor, workedFor } from '../chat-tools'
 import { perform, useCore } from '../core-store'
 import { SourceTaskDraftButton, useSourceRepair } from './SourceTaskDraftButton'
 import { shownAccountName } from '../agent-accounts'
@@ -42,7 +42,7 @@ import { ChatRequestLine, type RequestItem } from './ChatRequestCards'
 import { ChatSubagents } from './ChatSubagents'
 import { ChatTodosLine, TodoHistory } from './ChatTodos'
 import { ChatUsageLimitEntry } from './ChatUsageLimit'
-import { ChatWorking, type WorkingPhase } from './ChatWorking'
+import { ChatWorking, workingStatus } from './ChatWorking'
 import { CopyButton } from './CopyButton'
 import { ChatEditsCard, ChatPaths, ChatToolCard, ChatToolRun, editDisclosures } from './ChatToolCard'
 import { ChatMemoryOwner } from '../agent-memories'
@@ -1041,17 +1041,7 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
   const turn = conversation.sessionId ? (conversation.chat?.turn ?? null) : null
   // What kind of step the turn is at, and what it has out in the background (subagents, and
   // commands run there), for the working line; the step itself shows in the conversation, just above it.
-  const running = useMemo(() => {
-    const tools = items.filter((item): item is Extract<ChatItem, { kind: 'tool' }> => item.kind === 'tool' && item.status === 'running')
-    const background = tools.filter((tool) => isSubagent(tool.name) || tool.background)
-    const last = items.at(-1)
-    const phase: WorkingPhase = turn === 'awaiting' ? 'asking'
-      : tools.some((tool) => !isSubagent(tool.name) && !tool.background) ? 'tools'
-      : last?.kind === 'reasoning' && last.streaming ? 'thinking'
-        : last?.kind === 'assistant' && last.streaming ? 'replying'
-          : tools.length > 0 ? 'waiting' : 'working'
-    return { phase, background }
-  }, [items, turn, getLocale()])
+  const running = useMemo(() => workingStatus(items, turn), [items, turn, getLocale()])
   // The model as the stage runs it, or as the next stage would start; by its label where the agent gives one.
   const modelId = state?.model ?? conversation.chatOptions?.model ?? null
   // The effort the same way; left out where the agent runs its default without saying which.

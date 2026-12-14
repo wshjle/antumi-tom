@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { ChatItem } from '@antumi/protocol'
-import { ChatWorking } from './ChatWorking'
+import { ChatWorking, workingStatus } from './ChatWorking'
 import { StopBackground } from '../background-work'
 
 type ToolItem = Extract<ChatItem, { kind: 'tool' }>
@@ -55,5 +55,25 @@ describe('the working line\'s background work', () => {
     const html = render([command('server')], 'thinking')
     expect(html).toContain('后台：')
     expect(html).toContain('Run server')
+  })
+})
+
+describe('workingStatus', () => {
+  const read = command('read-1', { name: 'Read', title: 'index.ts', background: false })
+
+  it('prefers active streaming reasoning or reply over an earlier unclosed foreground tool', () => {
+    const reasoning: ChatItem = { kind: 'reasoning', id: 'r:1', stageId: 's', revision: 1, at: 2, text: 'thinking', streaming: true }
+    const reply: ChatItem = { kind: 'assistant', id: 'm:1', stageId: 's', revision: 1, at: 3, text: 'answer', streaming: true }
+    expect(workingStatus([read, reasoning], 'running').phase).toBe('thinking')
+    expect(workingStatus([read, reply], 'running').phase).toBe('replying')
+  })
+
+  it('reports tools, waiting, asking, and working when not streaming', () => {
+    const doneReply: ChatItem = { kind: 'assistant', id: 'm:1', stageId: 's', revision: 1, at: 3, text: 'step', streaming: false }
+    const bg = command('bg-1')
+    expect(workingStatus([read], 'awaiting').phase).toBe('asking')
+    expect(workingStatus([read, doneReply], 'running').phase).toBe('tools')
+    expect(workingStatus([bg], 'running')).toEqual({ phase: 'waiting', background: [bg] })
+    expect(workingStatus([doneReply], 'running')).toEqual({ phase: 'working', background: [] })
   })
 })
