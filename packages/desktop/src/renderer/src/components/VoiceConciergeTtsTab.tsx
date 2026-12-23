@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   DEFAULT_VOLCENGINE_HTTP_ENDPOINT,
+  DEFAULT_VOLCENGINE_TTS3_HTTP_ENDPOINT,
+  DEFAULT_VOLCENGINE_TTS3_MODEL_ID,
+  DEFAULT_VOLCENGINE_TTS3_SPEAKER,
+  DEFAULT_VOLCENGINE_TTS3_WS_ENDPOINT,
   DEFAULT_VOLCENGINE_TTS_ENDPOINT,
   VOLCENGINE_RESOURCE_PRESETS,
   VOLCENGINE_SPEAKER_PRESETS,
   VoiceConciergeTtsEngine,
   VolcengineAuthMode,
+  isVolcengineTts3Resource,
   type CodexVoiceOption,
   type VoiceConciergeProfile
 } from '@antumi/protocol'
@@ -13,6 +18,17 @@ import { perform, useCore } from '../core-store'
 import { t, useLocale } from '../i18n'
 import { playPreviewBase64, playPreviewUrl, stopPreviewAudio } from '../voice-concierge-audio'
 import { useVoiceConcierge } from '../voice-concierge-store'
+
+const LEGACY_DEFAULT_ENDPOINTS = new Set([DEFAULT_VOLCENGINE_TTS_ENDPOINT, DEFAULT_VOLCENGINE_HTTP_ENDPOINT])
+const TTS3_DEFAULT_ENDPOINTS = new Set([DEFAULT_VOLCENGINE_TTS3_HTTP_ENDPOINT, DEFAULT_VOLCENGINE_TTS3_WS_ENDPOINT])
+
+function normalizeResourceId(raw: string): string {
+  return raw.trim().toLowerCase() === 'seed-tts-3.0' ? DEFAULT_VOLCENGINE_TTS3_MODEL_ID : raw
+}
+
+function speakerSeriesOf(speakerId: string): 'seed-tts-3.0' | 'seed-tts-2.0' | 'seed-tts-1.0' | null {
+  return VOLCENGINE_SPEAKER_PRESETS.find((p) => p.id === speakerId)?.series ?? null
+}
 
 export function VoiceConciergeTtsTab({
   profile,
@@ -24,13 +40,14 @@ export function VoiceConciergeTtsTab({
   useLocale((s) => s.locale)
   const conciergeStatus = useVoiceConcierge((s) => s.state.status)
 
+  const initialResourceId = normalizeResourceId(profile.tts.volcengine.resourceId)
   const [engine, setEngine] = useState<VoiceConciergeTtsEngine>(profile.tts.engine)
   const [authMode, setAuthMode] = useState<VolcengineAuthMode>(profile.tts.volcengine.authMode)
   const [appId, setAppId] = useState(profile.tts.volcengine.appId)
   const [secretDraft, setSecretDraft] = useState('')
-  const [resourceId, setResourceId] = useState(profile.tts.volcengine.resourceId)
+  const [resourceId, setResourceId] = useState(initialResourceId)
   const [customResourceOpen, setCustomResourceOpen] = useState(
-    !VOLCENGINE_RESOURCE_PRESETS.some((p) => p.id === profile.tts.volcengine.resourceId)
+    !VOLCENGINE_RESOURCE_PRESETS.some((p) => p.id === initialResourceId)
   )
   const [speaker, setSpeaker] = useState(profile.tts.volcengine.speaker)
   const [speechRate, setSpeechRate] = useState(profile.tts.volcengine.speechRate)
@@ -44,19 +61,50 @@ export function VoiceConciergeTtsTab({
 
   const [busy, setBusy] = useState(false)
   const [previewingId, setPreviewingId] = useState<string | null>(null)
+  const [playingSampleId, setPlayingSampleId] = useState<string | null>(null)
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
   const [savedNotice, setSavedNotice] = useState<string | null>(null)
 
   useEffect(() => {
+    const normalizedRes = normalizeResourceId(profile.tts.volcengine.resourceId)
     setEngine(profile.tts.engine)
     setAuthMode(profile.tts.volcengine.authMode)
     setAppId(profile.tts.volcengine.appId)
-    setResourceId(profile.tts.volcengine.resourceId)
-    setCustomResourceOpen(!VOLCENGINE_RESOURCE_PRESETS.some((p) => p.id === profile.tts.volcengine.resourceId))
+    setResourceId(normalizedRes)
+    setCustomResourceOpen(!VOLCENGINE_RESOURCE_PRESETS.some((p) => p.id === normalizedRes))
     setSpeaker(profile.tts.volcengine.speaker)
     setSpeechRate(profile.tts.volcengine.speechRate)
     setEndpoint(profile.tts.volcengine.endpoint)
   }, [profile.tts])
+
+  const isTts3 = isVolcengineTts3Resource(resourceId)
+  const effectiveAuthMode: VolcengineAuthMode = isTts3 ? 'api-key' : authMode
+
+  const switchModelPreset = (nextId: string) => {
+    setCustomResourceOpen(false)
+    setResourceId(nextId)
+    setTestResult(null)
+    const nextIsTts3 = isVolcengineTts3Resource(nextId)
+    const curSeries = speakerSeriesOf(speaker)
+    if (nextIsTts3) {
+      setAuthMode('api-key')
+      if (!endpoint.trim() || LEGACY_DEFAULT_ENDPOINTS.has(endpoint.trim())) {
+        setEndpoint(DEFAULT_VOLCENGINE_TTS3_HTTP_ENDPOINT)
+      }
+      if (curSeries !== null && curSeries !== 'seed-tts-3.0') {
+        setSpeaker(DEFAULT_VOLCENGINE_TTS3_SPEAKER)
+      }
+      return
+    }
+    if (!endpoint.trim() || TTS3_DEFAULT_ENDPOINTS.has(endpoint.trim())) {
+      setEndpoint(DEFAULT_VOLCENGINE_TTS_ENDPOINT)
+    }
+    if (nextId === 'seed-tts-2.0' && curSeries !== null && curSeries !== 'seed-tts-2.0') {
+      setSpeaker('zh_female_vv_uranus_bigtts')
+    } else if (nextId === 'seed-tts-1.0' && curSeries !== null && curSeries !== 'seed-tts-1.0') {
+      setSpeaker('zh_female_tianmeitaozi_mars_bigtts')
+    }
+  }
 
   useEffect(() => () => stopPreviewAudio(), [])
 
@@ -84,11 +132,19 @@ export function VoiceConciergeTtsTab({
 
   const filteredVolcSpeakers = useMemo(() => {
     const q = speakerQuery.trim().toLowerCase()
-    const preferSeries = resourceId.includes('1.0') ? 'seed-tts-1.0' : 'seed-tts-2.0'
-    return [...VOLCENGINE_SPEAKER_PRESETS]
-      .filter((item) => !q || item.name.toLowerCase().includes(q) || item.id.toLowerCase().includes(q) || item.style.toLowerCase().includes(q))
-      .sort((a, b) => Number(b.series === preferSeries) - Number(a.series === preferSeries))
-  }, [speakerQuery, resourceId])
+    const activeSeries = isTts3
+      ? 'seed-tts-3.0'
+      : resourceId === 'seed-tts-2.0'
+        ? 'seed-tts-2.0'
+        : resourceId === 'seed-tts-1.0'
+          ? 'seed-tts-1.0'
+          : null
+    return VOLCENGINE_SPEAKER_PRESETS.filter((item) => {
+      if (activeSeries && item.series !== activeSeries) return false
+      if (!q) return true
+      return item.name.toLowerCase().includes(q) || item.id.toLowerCase().includes(q) || item.style.toLowerCase().includes(q)
+    })
+  }, [speakerQuery, resourceId, isTts3])
 
   const filteredCodexVoices = useMemo(() => {
     const q = codexQuery.trim().toLowerCase()
@@ -103,17 +159,19 @@ export function VoiceConciergeTtsTab({
     if (busy) return
     setBusy(true)
     onError(null)
+    const fallbackEndpoint = isTts3 ? DEFAULT_VOLCENGINE_TTS3_HTTP_ENDPOINT : DEFAULT_VOLCENGINE_TTS_ENDPOINT
+    const fallbackSpeaker = isTts3 ? DEFAULT_VOLCENGINE_TTS3_SPEAKER : 'zh_female_vv_uranus_bigtts'
     try {
       const updated = await perform((rpc) => rpc.call('voiceConcierge.setTtsSettings', {
         engine,
         volcengine: {
-          authMode,
+          authMode: effectiveAuthMode,
           appId: appId.trim(),
           ...(clearSecret ? { clearSecret: true } : secretDraft.trim() ? { secret: secretDraft.trim() } : {}),
-          resourceId: resourceId.trim() || 'seed-tts-2.0',
-          speaker: speaker.trim() || 'zh_female_vv_uranus_bigtts',
+          resourceId: resourceId.trim() || DEFAULT_VOLCENGINE_TTS3_MODEL_ID,
+          speaker: speaker.trim() || fallbackSpeaker,
           speechRate,
-          endpoint: endpoint.trim() || DEFAULT_VOLCENGINE_TTS_ENDPOINT
+          endpoint: endpoint.trim() || fallbackEndpoint
         }
       }))
       if (updated) {
@@ -152,6 +210,18 @@ export function VoiceConciergeTtsTab({
     }
   }
 
+  const previewSample = (id: string, url: string) => {
+    if (playingSampleId === id) {
+      stopPreviewAudio()
+      setPlayingSampleId(null)
+      return
+    }
+    setPlayingSampleId(id)
+    playPreviewUrl(url, () => {
+      setPlayingSampleId((cur) => (cur === id ? null : cur))
+    })
+  }
+
   const testVolcengine = async (targetSpeaker: string, tag: string) => {
     if (previewingId) return
     const rpc = useCore.getState().rpc
@@ -159,19 +229,21 @@ export function VoiceConciergeTtsTab({
       setTestResult({ ok: false, message: t('coreStore.notConnectedToAntumiCore') })
       return
     }
+    setPlayingSampleId(null)
     setPreviewingId(tag)
     setTestResult(null)
     onError(null)
     const startedAt = Date.now()
+    const fallbackEndpoint = isTts3 ? DEFAULT_VOLCENGINE_TTS3_HTTP_ENDPOINT : DEFAULT_VOLCENGINE_TTS_ENDPOINT
     try {
       const res = await rpc.call('voiceConcierge.previewTts', {
         speaker: targetSpeaker,
-        resourceId: resourceId.trim() || 'seed-tts-2.0',
+        resourceId: resourceId.trim() || DEFAULT_VOLCENGINE_TTS3_MODEL_ID,
         speechRate,
-        authMode,
+        authMode: effectiveAuthMode,
         appId: appId.trim(),
         ...(secretDraft.trim() ? { secret: secretDraft.trim() } : {}),
-        endpoint: endpoint.trim() || DEFAULT_VOLCENGINE_TTS_ENDPOINT
+        endpoint: endpoint.trim() || fallbackEndpoint
       })
       const ms = Date.now() - startedAt
       playPreviewBase64(res.mimeType, res.audioBase64)
@@ -185,7 +257,7 @@ export function VoiceConciergeTtsTab({
   }
 
   const hasSavedSecret = profile.tts.volcengine.hasSecret
-  const canTestApi = Boolean(secretDraft.trim() || hasSavedSecret) && (authMode === 'api-key' || Boolean(appId.trim()))
+  const canTestApi = Boolean(secretDraft.trim() || hasSavedSecret) && (effectiveAuthMode === 'api-key' || Boolean(appId.trim()))
 
   return (
     <div className="voice-concierge-pane">
@@ -273,21 +345,6 @@ export function VoiceConciergeTtsTab({
 
             <div className="voice-concierge-form-grid">
               <label className="voice-concierge-field-group">
-                <span className="voice-concierge-shortcut-label">{t('VoiceConcierge.volcAuthMode')}</span>
-                <select
-                  className="voice-concierge-field"
-                  value={authMode}
-                  onChange={(e) => {
-                    const parsed = VolcengineAuthMode.safeParse(e.target.value)
-                    if (parsed.success) setAuthMode(parsed.data)
-                  }}
-                >
-                  <option value="api-key">{t('VoiceConcierge.volcAuthApiKey')}</option>
-                  <option value="app-access">{t('VoiceConcierge.volcAuthAppAccess')}</option>
-                </select>
-              </label>
-
-              <label className="voice-concierge-field-group">
                 <span className="voice-concierge-shortcut-label">{t('VoiceConcierge.volcResourceId')}</span>
                 <select
                   className="voice-concierge-field"
@@ -296,8 +353,7 @@ export function VoiceConciergeTtsTab({
                     if (e.target.value === '__custom__') {
                       setCustomResourceOpen(true)
                     } else {
-                      setCustomResourceOpen(false)
-                      setResourceId(e.target.value)
+                      switchModelPreset(e.target.value)
                     }
                   }}
                 >
@@ -305,6 +361,22 @@ export function VoiceConciergeTtsTab({
                     <option key={preset.id} value={preset.id}>{preset.label}</option>
                   ))}
                   <option value="__custom__">{t('VoiceConcierge.customValue')}</option>
+                </select>
+              </label>
+
+              <label className="voice-concierge-field-group">
+                <span className="voice-concierge-shortcut-label">{t('VoiceConcierge.volcAuthMode')}</span>
+                <select
+                  className="voice-concierge-field"
+                  value={effectiveAuthMode}
+                  disabled={isTts3}
+                  onChange={(e) => {
+                    const parsed = VolcengineAuthMode.safeParse(e.target.value)
+                    if (parsed.success) setAuthMode(parsed.data)
+                  }}
+                >
+                  <option value="api-key">{t('VoiceConcierge.volcAuthApiKey')}</option>
+                  {!isTts3 && <option value="app-access">{t('VoiceConcierge.volcAuthAppAccess')}</option>}
                 </select>
               </label>
             </div>
@@ -316,15 +388,15 @@ export function VoiceConciergeTtsTab({
                   type="text"
                   className="voice-concierge-field"
                   value={resourceId}
-                  placeholder="seed-tts-2.0 / seed-tts-3.0"
+                  placeholder="doubao-seed-tts-3.0 / seed-tts-2.0"
                   onChange={(e) => setResourceId(e.target.value)}
                 />
               </label>
             )}
 
-            {authMode === 'app-access' && (
+            {effectiveAuthMode === 'app-access' && (
               <label className="voice-concierge-field-group">
-                <span className="voice-concierge-shortcut-label">AppID (X-Api-App-Key)</span>
+                <span className="voice-concierge-shortcut-label">AppID (X-Api-App-Id)</span>
                 <input
                   type="text"
                   className="voice-concierge-field"
@@ -337,7 +409,7 @@ export function VoiceConciergeTtsTab({
 
             <label className="voice-concierge-field-group">
               <span className="voice-concierge-shortcut-label">
-                {authMode === 'api-key' ? 'API Key (X-Api-Key)' : 'Access Token (X-Api-Access-Key)'}
+                {effectiveAuthMode === 'api-key' ? 'API Key (X-Api-Key)' : 'Access Token (X-Api-Access-Key)'}
                 {hasSavedSecret ? ` · ${t('VoiceConcierge.secretSaved')}` : ''}
               </span>
               <div className="voice-concierge-form-row">
@@ -394,25 +466,48 @@ export function VoiceConciergeTtsTab({
                       type="text"
                       className="voice-concierge-field"
                       value={endpoint}
-                      placeholder={DEFAULT_VOLCENGINE_TTS_ENDPOINT}
+                      placeholder={isTts3 ? DEFAULT_VOLCENGINE_TTS3_HTTP_ENDPOINT : DEFAULT_VOLCENGINE_TTS_ENDPOINT}
                       onChange={(e) => setEndpoint(e.target.value)}
                     />
-                    <button
-                      type="button"
-                      className="voice-concierge-shortcut-btn"
-                      title={DEFAULT_VOLCENGINE_TTS_ENDPOINT}
-                      onClick={() => setEndpoint(DEFAULT_VOLCENGINE_TTS_ENDPOINT)}
-                    >
-                      WS V3
-                    </button>
-                    <button
-                      type="button"
-                      className="voice-concierge-shortcut-btn"
-                      title={DEFAULT_VOLCENGINE_HTTP_ENDPOINT}
-                      onClick={() => setEndpoint(DEFAULT_VOLCENGINE_HTTP_ENDPOINT)}
-                    >
-                      HTTP V3
-                    </button>
+                    {isTts3 ? (
+                      <>
+                        <button
+                          type="button"
+                          className="voice-concierge-shortcut-btn"
+                          title={DEFAULT_VOLCENGINE_TTS3_HTTP_ENDPOINT}
+                          onClick={() => setEndpoint(DEFAULT_VOLCENGINE_TTS3_HTTP_ENDPOINT)}
+                        >
+                          3.0 HTTP
+                        </button>
+                        <button
+                          type="button"
+                          className="voice-concierge-shortcut-btn"
+                          title={DEFAULT_VOLCENGINE_TTS3_WS_ENDPOINT}
+                          onClick={() => setEndpoint(DEFAULT_VOLCENGINE_TTS3_WS_ENDPOINT)}
+                        >
+                          3.0 WS
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="voice-concierge-shortcut-btn"
+                          title={DEFAULT_VOLCENGINE_TTS_ENDPOINT}
+                          onClick={() => setEndpoint(DEFAULT_VOLCENGINE_TTS_ENDPOINT)}
+                        >
+                          WS V3
+                        </button>
+                        <button
+                          type="button"
+                          className="voice-concierge-shortcut-btn"
+                          title={DEFAULT_VOLCENGINE_HTTP_ENDPOINT}
+                          onClick={() => setEndpoint(DEFAULT_VOLCENGINE_HTTP_ENDPOINT)}
+                        >
+                          HTTP V3
+                        </button>
+                      </>
+                    )}
                   </div>
                 </label>
               </div>
@@ -428,7 +523,7 @@ export function VoiceConciergeTtsTab({
                   type="text"
                   className="voice-concierge-field"
                   value={speaker}
-                  placeholder="zh_female_vv_uranus_bigtts / S_xxx"
+                  placeholder={isTts3 ? 'multi_female_tuanzi_v3_uranus_bigtts / S_xxx' : 'zh_female_vv_uranus_bigtts / S_xxx'}
                   onChange={(e) => setSpeaker(e.target.value)}
                 />
               </label>
@@ -452,7 +547,9 @@ export function VoiceConciergeTtsTab({
                     <button type="button" className="voice-concierge-voice-pick" onClick={() => setSpeaker(preset.id)}>
                       <span className="voice-concierge-voice-name">
                         <strong>{preset.name}</strong>
-                        <span className="voice-concierge-voice-tag">{preset.series === 'seed-tts-2.0' ? '2.0/3.0' : '1.0'}</span>
+                        <span className="voice-concierge-voice-tag">
+                          {preset.series === 'seed-tts-3.0' ? '3.0' : preset.series === 'seed-tts-2.0' ? '2.0' : '1.0'}
+                        </span>
                         {selected && <span className="voice-concierge-voice-tag" data-active="true">{t('VoiceConcierge.voiceSelected')}</span>}
                       </span>
                       <span className="voice-concierge-voice-desc" title={`${preset.style} · ${preset.id}`}>{preset.style}</span>
@@ -460,10 +557,20 @@ export function VoiceConciergeTtsTab({
                     <button
                       type="button"
                       className="voice-concierge-shortcut-btn"
-                      disabled={!canTestApi || previewingId !== null}
-                      onClick={() => void testVolcengine(preset.id, preset.id)}
+                      disabled={(!canTestApi && !preset.previewUrl) || previewingId !== null}
+                      onClick={() => {
+                        if (canTestApi) {
+                          void testVolcengine(preset.id, preset.id)
+                        } else if (preset.previewUrl) {
+                          previewSample(preset.id, preset.previewUrl)
+                        }
+                      }}
                     >
-                      {previewingId === preset.id ? '…' : t('VoiceConcierge.preview')}
+                      {previewingId === preset.id
+                        ? '…'
+                        : playingSampleId === preset.id
+                          ? t('VoiceConcierge.stopPreview')
+                          : t('VoiceConcierge.preview')}
                     </button>
                   </div>
                 )

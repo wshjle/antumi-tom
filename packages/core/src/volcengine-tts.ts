@@ -2,9 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { gunzipSync } from 'node:zlib'
 import WebSocket from 'ws'
 import {
+  DEFAULT_VOLCENGINE_HTTP_ENDPOINT,
   DEFAULT_VOLCENGINE_RESOURCE_ID,
   DEFAULT_VOLCENGINE_SPEAKER,
+  DEFAULT_VOLCENGINE_TTS3_HTTP_ENDPOINT,
+  DEFAULT_VOLCENGINE_TTS3_MODEL_ID,
   DEFAULT_VOLCENGINE_TTS_ENDPOINT,
+  isVolcengineTts3Resource,
   type VolcengineAuthMode
 } from '@antumi/protocol'
 import { Rejection } from './rejection'
@@ -252,7 +256,7 @@ async function synthesizeViaWebSocket(
   if (req.authMode === 'api-key') {
     headers['X-Api-Key'] = req.secret.trim()
   } else {
-    headers['X-Api-App-Key'] = req.appId?.trim() ?? ''
+    headers['X-Api-App-Id'] = req.appId?.trim() ?? ''
     headers['X-Api-Access-Key'] = req.secret.trim()
   }
 
@@ -465,23 +469,310 @@ async function synthesizeViaHttp(
   }
 }
 
+function speechRateToTts3Speed(speechRate: number): number {
+  const raw = 1 + speechRate / 100
+  return Math.max(0.5, Math.min(2.0, Math.round(raw * 100) / 100))
+}
+
+function resolveTts3ModelId(resourceId: string): string {
+  const clean = resourceId.trim()
+  if (!clean || clean.toLowerCase() === 'seed-tts-3.0') return DEFAULT_VOLCENGINE_TTS3_MODEL_ID
+  return clean
+}
+
+function isTts3EndpointUrl(url: URL): boolean {
+  return url.pathname.includes('/api/v3/text-to-speech') || url.hostname.endsWith('.volces.com')
+}
+
+function resolveTts3Endpoint(rawEndpoint: string, speaker: string): URL {
+  const encodedVoice = encodeURIComponent(speaker)
+  const replaced = rawEndpoint
+    .replace(/\{voice_id\}/gi, encodedVoice)
+    .replace(/%7Bvoice_id%7D/gi, encodedVoice)
+  const url = validateEndpoint(replaced)
+  const cleanPath = url.pathname.replace(/\/+$/, '')
+  const defaultSuffix = url.protocol === 'ws:' || url.protocol === 'wss:' ? '/streaming-input' : '/streaming'
+  if (cleanPath === '' || cleanPath === '/api/v3/text-to-speech') {
+    url.pathname = `/api/v3/text-to-speech/${encodedVoice}${defaultSuffix}`
+    return url
+  }
+  const match = /^(\/api\/v3\/text-to-speech\/)([^/]+)(\/(?:streaming|streaming-input))?$/.exec(cleanPath)
+  if (match) {
+    url.pathname = `${match[1]}${encodedVoice}${match[3] ?? defaultSuffix}`
+  }
+  return url
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function formatTts3Error(payload: unknown): string {
+  if (isRecord(payload)) {
+    const nested = isRecord(payload.error) ? payload.error : payload
+    const code = typeof nested.code === 'string' || typeof nested.code === 'number' ? String(nested.code) : ''
+    const message = typeof nested.message === 'string' && nested.message.trim()
+      ? nested.message.trim()
+      : typeof payload.error === 'string' && payload.error.trim()
+        ? payload.error.trim()
+        : ''
+    const param = typeof nested.param === 'string' && nested.param.trim() ? ` (${nested.param.trim()})` : ''
+    if (code && message) return `${code}: ${message}${param}`
+    if (message) return `${message}${param}`
+  }
+  if (typeof payload === 'string' && payload.trim()) {
+    try {
+      return formatTts3Error(JSON.parse(payload))
+    } catch {
+      return payload.trim().slice(0, 240)
+    }
+  }
+  return '请检查 API Key、模型开通状态与 3.0 音色 ID 是否匹配'
+}
+
+async function synthesizeViaTts3Http(
+  url: URL,
+  text: string,
+  resourceId: string,
+  speechRate: number,
+  req: VolcengineTtsRequest
+): Promise<VolcengineTtsResult> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Api-Key': req.secret.trim(),
+    'X-Request-Id': randomUUID()
+  }
+
+  const body = JSON.stringify({
+    text,
+    model_id: resolveTts3ModelId(resourceId),
+    output_format: {
+      format: 'mp3',
+      sample_rate: 24000,
+      bit_rate: 64000
+    },
+    voice_settings: {
+      speed: speechRateToTts3Speed(speechRate),
+      fidelity_boost: false
+    },
+    enable_subtitle: false
+  })
+
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(new Error('火山引擎 3.0 语音合成请求超时')), REQUEST_TIMEOUT_MS)
+  const onParentAbort = () => controller.abort(req.signal?.reason)
+  req.signal?.addEventListener('abort', onParentAbort, { once: true })
+
+  try {
+    const fetchFn = req.fetchImpl ?? globalThis.fetch
+    const response = await fetchFn(url.toString(), {
+      method: 'POST',
+      headers,
+      body,
+      signal: controller.signal
+    })
+
+    const contentType = response.headers.get('content-type') ?? ''
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '')
+      throw new Rejection(
+        'volcengine-tts-http-error',
+        `火山引擎 TTS 3.0 请求失败 (HTTP ${response.status})${detail ? `：${formatTts3Error(detail)}` : ''}`
+      )
+    }
+
+    if (contentType.toLowerCase().includes('audio/')) {
+      const bytes = Buffer.from(await response.arrayBuffer())
+      if (bytes.length === 0) throw new Rejection('volcengine-tts-empty-audio', '火山引擎未返回音频数据')
+      return { mimeType: contentType.split(';')[0]!.trim(), audioBase64: bytes.toString('base64') }
+    }
+
+    const rawText = await response.text()
+    const chunks: Buffer[] = []
+    for (const line of rawText.split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(trimmed)
+      } catch {
+        continue
+      }
+      if (!isRecord(parsed)) continue
+      if (parsed.event === 'error') {
+        throw new Rejection('volcengine-tts-api-error', `火山引擎 TTS 3.0 报错：${formatTts3Error(parsed)}`)
+      }
+      if (parsed.event === 'audio' && typeof parsed.audio === 'string' && parsed.audio.length > 0) {
+        chunks.push(Buffer.from(parsed.audio, 'base64'))
+      }
+    }
+
+    if (chunks.length === 0) {
+      throw new Rejection('volcengine-tts-empty-audio', '火山引擎 TTS 3.0 未返回音频片段，请检查是否使用 3.0 音色 ID')
+    }
+    return { mimeType: 'audio/mpeg', audioBase64: Buffer.concat(chunks).toString('base64') }
+  } finally {
+    clearTimeout(timeout)
+    req.signal?.removeEventListener('abort', onParentAbort)
+  }
+}
+
+async function synthesizeViaTts3WebSocket(
+  url: URL,
+  text: string,
+  resourceId: string,
+  speechRate: number,
+  req: VolcengineTtsRequest
+): Promise<VolcengineTtsResult> {
+  const headers: Record<string, string> = {
+    'X-Api-Key': req.secret.trim(),
+    'X-Request-Id': randomUUID()
+  }
+  const ws = req.wsFactory ? req.wsFactory(url.toString(), headers) : new WebSocket(url.toString(), { headers })
+  const sessionId = randomUUID()
+  const chunks: Buffer[] = []
+
+  return new Promise<VolcengineTtsResult>((resolve, reject) => {
+    let settled = false
+    const done = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      req.signal?.removeEventListener('abort', onAbort)
+      try {
+        ws.close()
+      } catch { /* ignore */ }
+      fn()
+    }
+
+    const onAbort = () => done(() => reject(new Rejection('volcengine-tts-aborted', '语音合成已取消')))
+    if (req.signal?.aborted) {
+      onAbort()
+      return
+    }
+    req.signal?.addEventListener('abort', onAbort, { once: true })
+
+    const timer = setTimeout(() => {
+      done(() => reject(new Rejection('volcengine-tts-timeout', '火山引擎 3.0 双向流式 TTS 请求超时')))
+    }, REQUEST_TIMEOUT_MS)
+
+    ws.on('open', () => {
+      ws.send(JSON.stringify({
+        event: 'init',
+        session_id: sessionId,
+        model_id: resolveTts3ModelId(resourceId),
+        output_format: {
+          format: 'mp3',
+          sample_rate: 24000,
+          bit_rate: 64000
+        },
+        voice_settings: {
+          speed: speechRateToTts3Speed(speechRate)
+        },
+        enable_subtitle: false
+      }))
+    })
+
+    ws.on('unexpected-response', (_req, res) => {
+      const bodyChunks: Buffer[] = []
+      res.on('data', (c: Buffer) => bodyChunks.push(c))
+      res.on('end', () => {
+        const detail = Buffer.concat(bodyChunks).toString('utf8')
+        done(() => reject(new Rejection(
+          'volcengine-tts-http-error',
+          `火山引擎 TTS 3.0 WebSocket 鉴权失败 (HTTP ${res.statusCode ?? 0})${detail ? `：${formatTts3Error(detail)}` : ''}`
+        )))
+      })
+    })
+
+    ws.on('error', (error) => {
+      done(() => reject(new Rejection(
+        'volcengine-tts-ws-error',
+        `火山引擎 TTS 3.0 WebSocket 连接失败：${error instanceof Error ? error.message : String(error)}`
+      )))
+    })
+
+    ws.on('message', (data) => {
+      const textMsg = typeof data === 'string'
+        ? data
+        : Buffer.isBuffer(data)
+          ? data.toString('utf8')
+          : Buffer.from(data as ArrayBuffer).toString('utf8')
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(textMsg)
+      } catch {
+        return
+      }
+      if (!isRecord(parsed)) return
+      switch (parsed.event) {
+        case 'ready':
+          ws.send(JSON.stringify({ event: 'text', content: text }))
+          ws.send(JSON.stringify({ event: 'close' }))
+          break
+        case 'audio':
+          if (typeof parsed.audio === 'string' && parsed.audio.length > 0) {
+            chunks.push(Buffer.from(parsed.audio, 'base64'))
+          }
+          break
+        case 'final':
+          if (parsed.reason && parsed.reason !== 'TTS_STREAM_FINAL_REASON_CLOSED' && parsed.is_final !== true) break
+          if (chunks.length === 0) {
+            done(() => reject(new Rejection('volcengine-tts-empty-audio', '火山引擎 TTS 3.0 未返回音频数据，请检查是否使用 3.0 音色 ID')))
+          } else {
+            done(() => resolve({ mimeType: 'audio/mpeg', audioBase64: Buffer.concat(chunks).toString('base64') }))
+          }
+          break
+        case 'error':
+          done(() => reject(new Rejection('volcengine-tts-api-error', `火山引擎 TTS 3.0 报错：${formatTts3Error(parsed)}`)))
+          break
+      }
+    })
+
+    ws.on('close', (code, reason) => {
+      if (settled) return
+      if (chunks.length > 0) {
+        done(() => resolve({ mimeType: 'audio/mpeg', audioBase64: Buffer.concat(chunks).toString('base64') }))
+      } else {
+        const detail = reason.toString('utf8')
+        done(() => reject(new Rejection('volcengine-tts-closed', `火山引擎 TTS 3.0 连接提前关闭 (${code}${detail ? `: ${detail}` : ''})`)))
+      }
+    })
+  })
+}
+
 export async function synthesizeVolcengineTts(req: VolcengineTtsRequest): Promise<VolcengineTtsResult> {
   const text = cleanForSpeech(req.text)
   if (!text) throw new Rejection('volcengine-tts-empty-text', '合成文本不能为空')
   const secret = req.secret.trim()
   if (!secret) throw new Rejection('volcengine-tts-no-secret', '请先配置火山引擎 API Key 或 Access Token')
+
+  const resourceId = req.resourceId?.trim() || DEFAULT_VOLCENGINE_RESOURCE_ID
+  const speaker = req.speaker?.trim() || DEFAULT_VOLCENGINE_SPEAKER
+  const speechRate = Math.max(-50, Math.min(100, Math.round(req.speechRate ?? 0)))
+  const rawEndpoint = req.endpoint?.trim() || ''
+
+  const wantsTts3Model = isVolcengineTts3Resource(resourceId)
+  const isLegacyDefaultEndpoint = rawEndpoint === DEFAULT_VOLCENGINE_TTS_ENDPOINT || rawEndpoint === DEFAULT_VOLCENGINE_HTTP_ENDPOINT
+  const effectiveRawEndpoint = rawEndpoint
+    ? (wantsTts3Model && isLegacyDefaultEndpoint ? DEFAULT_VOLCENGINE_TTS3_HTTP_ENDPOINT : rawEndpoint)
+    : (wantsTts3Model ? DEFAULT_VOLCENGINE_TTS3_HTTP_ENDPOINT : DEFAULT_VOLCENGINE_TTS_ENDPOINT)
+
+  const preliminaryUrl = validateEndpoint(effectiveRawEndpoint.replace(/\{voice_id\}/gi, encodeURIComponent(speaker)))
+  if (wantsTts3Model || isTts3EndpointUrl(preliminaryUrl)) {
+    const tts3Url = resolveTts3Endpoint(effectiveRawEndpoint, speaker)
+    if (tts3Url.protocol === 'wss:' || tts3Url.protocol === 'ws:') {
+      return synthesizeViaTts3WebSocket(tts3Url, text, resourceId, speechRate, req)
+    }
+    return synthesizeViaTts3Http(tts3Url, text, resourceId, speechRate, req)
+  }
+
   const appId = req.appId?.trim() ?? ''
   if (req.authMode === 'app-access' && !appId) {
     throw new Rejection('volcengine-tts-no-appid', '使用 AppID + Access Token 鉴权时必须填写 AppID')
   }
-
-  const url = validateEndpoint(req.endpoint?.trim() || DEFAULT_VOLCENGINE_TTS_ENDPOINT)
-  const resourceId = req.resourceId?.trim() || DEFAULT_VOLCENGINE_RESOURCE_ID
-  const speaker = req.speaker?.trim() || DEFAULT_VOLCENGINE_SPEAKER
-  const speechRate = Math.max(-50, Math.min(100, Math.round(req.speechRate ?? 0)))
-
-  if (url.protocol === 'wss:' || url.protocol === 'ws:') {
-    return synthesizeViaWebSocket(url, text, speaker, resourceId, speechRate, req)
+  if (preliminaryUrl.protocol === 'wss:' || preliminaryUrl.protocol === 'ws:') {
+    return synthesizeViaWebSocket(preliminaryUrl, text, speaker, resourceId, speechRate, req)
   }
-  return synthesizeViaHttp(url, text, speaker, resourceId, speechRate, req)
+  return synthesizeViaHttp(preliminaryUrl, text, speaker, resourceId, speechRate, req)
 }

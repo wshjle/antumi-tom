@@ -108,13 +108,17 @@ export function playPreviewBase64(mimeType: string, audioBase64: string): void {
   void el.play().catch(() => stopPreviewAudio())
 }
 
-export function playPreviewUrl(url: string): void {
+export function playPreviewUrl(url: string, onEnd?: () => void): void {
   stopPreviewAudio()
   const el = new Audio(url)
   previewAudio = el
-  el.onended = () => { if (previewAudio === el) stopPreviewAudio() }
-  el.onerror = () => { if (previewAudio === el) stopPreviewAudio() }
-  void el.play().catch(() => stopPreviewAudio())
+  const finish = () => {
+    if (previewAudio === el) stopPreviewAudio()
+    onEnd?.()
+  }
+  el.onended = finish
+  el.onerror = finish
+  void el.play().catch(finish)
 }
 
 function clearPttTimer(): void {
