@@ -736,6 +736,10 @@ export function createRpcHandlers(
     'voiceConcierge.saveDictionaryEntry': (params) => conciergeService().saveDictionaryEntry(params),
     'voiceConcierge.removeDictionaryEntry': async ({ id }) => { await conciergeService().removeDictionaryEntry(id); return OK },
     'voiceConcierge.setInstructions': ({ instructions, defaultPermissionMode }) => conciergeService().setInstructions(instructions, defaultPermissionMode),
+    'voiceConcierge.setTtsSettings': (params) => conciergeService().setTtsSettings(params),
+    'voiceConcierge.codexVoices': () => conciergeService().codexVoices(),
+    'voiceConcierge.setCodexVoice': ({ voice }) => conciergeService().setCodexVoice(voice),
+    'voiceConcierge.previewTts': (params) => conciergeService().previewTts(params),
     'system.hello': ({ client, reads }, connection) => {
       connection.reads = new Set(reads ?? [])
       if (client?.kind === 'mobile') mobileService().authorize(connection, client.deviceId)

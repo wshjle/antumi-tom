@@ -3,12 +3,15 @@ import { readFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
+  DEFAULT_VOICE_CONCIERGE_TTS_SETTINGS,
   MAX_VOICE_CONCIERGE_DICTIONARY,
   MAX_VOICE_CONCIERGE_MEMORIES,
   VoiceConciergeProfile,
   type ChatPermissionMode,
   type VoiceConciergeDictionaryEntry,
-  type VoiceConciergeMemory
+  type VoiceConciergeMemory,
+  type VoiceConciergeTtsSettings,
+  type VoiceConciergeTtsSettingsInput
 } from '@antumi/protocol'
 import { Rejection } from './rejection'
 
@@ -16,7 +19,8 @@ const EMPTY_PROFILE: VoiceConciergeProfile = {
   memories: [],
   dictionary: [],
   instructions: '',
-  defaultPermissionMode: 'bypass'
+  defaultPermissionMode: 'bypass',
+  tts: DEFAULT_VOICE_CONCIERGE_TTS_SETTINGS
 }
 
 function dedupeAliases(aliases: readonly string[] | undefined): string[] {
@@ -43,12 +47,19 @@ export class VoiceConciergeStore {
     this.data = this.loadSync()
   }
 
-  profile(): VoiceConciergeProfile {
+  profile(hasVolcengineSecret = false): VoiceConciergeProfile {
     return {
       memories: this.data.memories.map((m) => ({ ...m })),
       dictionary: this.data.dictionary.map((d) => ({ ...d, aliases: [...d.aliases] })),
       instructions: this.data.instructions,
-      defaultPermissionMode: this.data.defaultPermissionMode
+      defaultPermissionMode: this.data.defaultPermissionMode,
+      tts: {
+        engine: this.data.tts.engine,
+        volcengine: {
+          ...this.data.tts.volcengine,
+          hasSecret: hasVolcengineSecret
+        }
+      }
     }
   }
 
@@ -147,14 +158,34 @@ export class VoiceConciergeStore {
     return true
   }
 
-  async setInstructions(instructions: string, defaultPermissionMode?: ChatPermissionMode): Promise<VoiceConciergeProfile> {
+  async setInstructions(instructions: string, defaultPermissionMode?: ChatPermissionMode, hasVolcengineSecret = false): Promise<VoiceConciergeProfile> {
     this.data = {
       ...this.data,
       instructions: instructions.trim().slice(0, 2000),
       ...(defaultPermissionMode ? { defaultPermissionMode } : {})
     }
     await this.persist()
-    return this.profile()
+    return this.profile(hasVolcengineSecret)
+  }
+
+  async setTtsSettings(input: VoiceConciergeTtsSettingsInput, hasVolcengineSecret: boolean): Promise<VoiceConciergeProfile> {
+    const prev = this.data.tts.volcengine
+    const nextVolc = input.volcengine
+    const tts: VoiceConciergeTtsSettings = {
+      engine: input.engine,
+      volcengine: {
+        authMode: nextVolc?.authMode ?? prev.authMode,
+        appId: nextVolc?.appId !== undefined ? nextVolc.appId.trim() : prev.appId,
+        hasSecret: false,
+        resourceId: nextVolc?.resourceId?.trim() || prev.resourceId,
+        speaker: nextVolc?.speaker?.trim() || prev.speaker,
+        speechRate: nextVolc?.speechRate ?? prev.speechRate,
+        endpoint: nextVolc?.endpoint?.trim() || prev.endpoint
+      }
+    }
+    this.data = { ...this.data, tts }
+    await this.persist()
+    return this.profile(hasVolcengineSecret)
   }
 
   private loadSync(): VoiceConciergeProfile {

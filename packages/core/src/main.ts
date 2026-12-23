@@ -1315,6 +1315,7 @@ voiceConcierge = new VoiceConciergeService({
   home: paths.home,
   sessions: daemon,
   environment,
+  credentials,
   autoTerms: () => [
     ...projects.recent().map((p) => path.basename(p)).filter(Boolean),
     ...profiles.list().filter((p) => !p.archivedAt).map((p) => p.name),
@@ -1325,7 +1326,9 @@ voiceConcierge = new VoiceConciergeService({
     sdp: (payload) => server?.broadcast('voiceConcierge.sdp', payload),
     transcript: (payload) => server?.broadcast('voiceConcierge.transcript', payload),
     action: (action) => server?.broadcast('voiceConcierge.action', { action }),
-    profileChanged: (profile) => server?.broadcast('voiceConcierge.profileChanged', { profile })
+    profileChanged: (profile) => server?.broadcast('voiceConcierge.profileChanged', { profile }),
+    ttsAudio: (payload) => server?.broadcast('voiceConcierge.ttsAudio', payload),
+    ttsClear: (payload) => server?.broadcast('voiceConcierge.ttsClear', payload)
   }
 })
 wechat = new WechatRemoteService(wechatStore, {

@@ -2,7 +2,14 @@ import type { VoiceConciergeMode } from '@antumi/protocol'
 import { perform } from './core-store'
 import { onVoiceShortcutTriggered, requestVoiceMicPermission, setVoiceGlobalShortcut } from './desktop-bridge'
 import { setPreference, usePreferences } from './preferences'
-import { onVoiceConciergeSdp, onVoiceConciergeTranscript, useVoiceConcierge } from './voice-concierge-store'
+import {
+  onVoiceConciergeSdp,
+  onVoiceConciergeTranscript,
+  onVoiceConciergeTtsAudio,
+  onVoiceConciergeTtsClear,
+  useVoiceConcierge,
+  type VoiceConciergeTtsAudioChunk
+} from './voice-concierge-store'
 
 // Main-window WebRTC audio host for the global voice concierge.
 // Keeps the microphone stream, RTCPeerConnection, echo-cancelled remote audio playback, and
@@ -21,6 +28,94 @@ let pttAutoMuteTimer: ReturnType<typeof setTimeout> | null = null
 let pttHoldActive = false
 let startPendingTalk = false
 let startingLocal = false
+
+// Sequential playback queue for external TTS (Volcengine Seed-TTS) with instant barge-in clear.
+const ttsQueue: VoiceConciergeTtsAudioChunk[] = []
+let ttsCurrentAudio: HTMLAudioElement | null = null
+let ttsCurrentUrl: string | null = null
+let previewAudio: HTMLAudioElement | null = null
+let previewObjectUrl: string | null = null
+
+function base64ToBlobUrl(mimeType: string, base64: string): string {
+  const binary = atob(base64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return URL.createObjectURL(new Blob([bytes], { type: mimeType }))
+}
+
+function clearTtsPlayback(): void {
+  ttsQueue.length = 0
+  if (ttsCurrentAudio) {
+    ttsCurrentAudio.onended = null
+    ttsCurrentAudio.onerror = null
+    ttsCurrentAudio.pause()
+    ttsCurrentAudio.src = ''
+    ttsCurrentAudio = null
+  }
+  if (ttsCurrentUrl) {
+    URL.revokeObjectURL(ttsCurrentUrl)
+    ttsCurrentUrl = null
+  }
+}
+
+function pumpTtsPlayback(): void {
+  if (ttsCurrentAudio || ttsQueue.length === 0) return
+  const next = ttsQueue.shift()!
+  const url = base64ToBlobUrl(next.mimeType, next.audioBase64)
+  const el = new Audio(url)
+  ttsCurrentAudio = el
+  ttsCurrentUrl = url
+  const finish = () => {
+    if (ttsCurrentAudio !== el) return
+    ttsCurrentAudio = null
+    if (ttsCurrentUrl === url) {
+      URL.revokeObjectURL(url)
+      ttsCurrentUrl = null
+    }
+    pumpTtsPlayback()
+  }
+  el.onended = finish
+  el.onerror = finish
+  void el.play().catch(finish)
+}
+
+function enqueueTtsPlayback(chunk: VoiceConciergeTtsAudioChunk): void {
+  ttsQueue.push(chunk)
+  ttsQueue.sort((a, b) => a.seq - b.seq)
+  pumpTtsPlayback()
+}
+
+export function stopPreviewAudio(): void {
+  if (previewAudio) {
+    previewAudio.pause()
+    previewAudio.src = ''
+    previewAudio = null
+  }
+  if (previewObjectUrl) {
+    URL.revokeObjectURL(previewObjectUrl)
+    previewObjectUrl = null
+  }
+}
+
+export function playPreviewBase64(mimeType: string, audioBase64: string): void {
+  stopPreviewAudio()
+  const url = base64ToBlobUrl(mimeType, audioBase64)
+  previewObjectUrl = url
+  const el = new Audio(url)
+  previewAudio = el
+  el.onended = () => { if (previewAudio === el) stopPreviewAudio() }
+  el.onerror = () => { if (previewAudio === el) stopPreviewAudio() }
+  void el.play().catch(() => stopPreviewAudio())
+}
+
+export function playPreviewUrl(url: string): void {
+  stopPreviewAudio()
+  const el = new Audio(url)
+  previewAudio = el
+  el.onended = () => { if (previewAudio === el) stopPreviewAudio() }
+  el.onerror = () => { if (previewAudio === el) stopPreviewAudio() }
+  void el.play().catch(() => stopPreviewAudio())
+}
 
 function clearPttTimer(): void {
   if (pttAutoMuteTimer) {
@@ -82,6 +177,7 @@ function stopLevelMeter(): void {
 
 function teardownWebRtc(): void {
   clearPttTimer()
+  clearTtsPlayback()
   pttHoldActive = false
   startPendingTalk = false
   stopLevelMeter()
@@ -344,6 +440,12 @@ export function startVoiceConciergeHost(): () => void {
   const unsubSdp = onVoiceConciergeSdp((payload) => {
     void applyRemoteSdp(payload.sdp)
   })
+  const unsubTtsAudio = onVoiceConciergeTtsAudio((chunk) => {
+    enqueueTtsPlayback(chunk)
+  })
+  const unsubTtsClear = onVoiceConciergeTtsClear(() => {
+    clearTtsPlayback()
+  })
 
   const unsubTranscript = onVoiceConciergeTranscript((transcript) => {
     const state = useVoiceConcierge.getState().state
@@ -391,11 +493,14 @@ export function startVoiceConciergeHost(): () => void {
 
   return () => {
     unsubSdp()
+    unsubTtsAudio()
+    unsubTtsClear()
     unsubTranscript()
     unsubState()
     unsubShortcut()
     unsubPrefs()
     teardownWebRtc()
+    stopPreviewAudio()
     void setVoiceGlobalShortcut(null)
   }
 }

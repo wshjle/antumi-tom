@@ -1,9 +1,10 @@
 import { create } from 'zustand'
-import type {
-  VoiceConciergeAction,
-  VoiceConciergeProfile,
-  VoiceConciergeState,
-  VoiceConciergeTranscript
+import {
+  DEFAULT_VOICE_CONCIERGE_TTS_SETTINGS,
+  type VoiceConciergeAction,
+  type VoiceConciergeProfile,
+  type VoiceConciergeState,
+  type VoiceConciergeTranscript
 } from '@antumi/protocol'
 
 export type VoiceConciergeClientStore = {
@@ -29,7 +30,8 @@ export const INITIAL_VOICE_CONCIERGE_PROFILE: VoiceConciergeProfile = {
   memories: [],
   dictionary: [],
   instructions: '',
-  defaultPermissionMode: 'bypass'
+  defaultPermissionMode: 'bypass',
+  tts: DEFAULT_VOICE_CONCIERGE_TTS_SETTINGS
 }
 
 export const INITIAL_VOICE_CONCIERGE_STATE: VoiceConciergeState = {
@@ -47,8 +49,18 @@ export const INITIAL_VOICE_CONCIERGE_STATE: VoiceConciergeState = {
   startedAt: null
 }
 
+export type VoiceConciergeTtsAudioChunk = {
+  id: string
+  seq: number
+  text: string
+  mimeType: string
+  audioBase64: string
+}
+
 const sdpListeners = new Set<(payload: { sdp: string; threadId: string }) => void>()
 const transcriptListeners = new Set<(payload: VoiceConciergeTranscript) => void>()
+const ttsAudioListeners = new Set<(payload: VoiceConciergeTtsAudioChunk) => void>()
+const ttsClearListeners = new Set<(reason: string) => void>()
 
 export function onVoiceConciergeSdp(listener: (payload: { sdp: string; threadId: string }) => void): () => void {
   sdpListeners.add(listener)
@@ -60,6 +72,16 @@ export function onVoiceConciergeTranscript(listener: (payload: VoiceConciergeTra
   return () => transcriptListeners.delete(listener)
 }
 
+export function onVoiceConciergeTtsAudio(listener: (payload: VoiceConciergeTtsAudioChunk) => void): () => void {
+  ttsAudioListeners.add(listener)
+  return () => ttsAudioListeners.delete(listener)
+}
+
+export function onVoiceConciergeTtsClear(listener: (reason: string) => void): () => void {
+  ttsClearListeners.add(listener)
+  return () => ttsClearListeners.delete(listener)
+}
+
 export function emitVoiceConciergeSdp(payload: { sdp: string; threadId: string }): void {
   useVoiceConcierge.getState().setPendingSdp(payload)
   sdpListeners.forEach((listener) => listener(payload))
@@ -68,6 +90,14 @@ export function emitVoiceConciergeSdp(payload: { sdp: string; threadId: string }
 export function emitVoiceConciergeTranscript(payload: VoiceConciergeTranscript): void {
   useVoiceConcierge.getState().applyTranscript(payload)
   transcriptListeners.forEach((listener) => listener(payload))
+}
+
+export function emitVoiceConciergeTtsAudio(payload: VoiceConciergeTtsAudioChunk): void {
+  ttsAudioListeners.forEach((listener) => listener(payload))
+}
+
+export function emitVoiceConciergeTtsClear(reason: string): void {
+  ttsClearListeners.forEach((listener) => listener(reason))
 }
 
 export const useVoiceConcierge = create<VoiceConciergeClientStore>()((set) => ({

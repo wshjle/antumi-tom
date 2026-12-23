@@ -1,6 +1,6 @@
 import { WechatRemoteNotification, WechatRemoteStatus } from './wechat-remote'
 import { DanmakuCorpusInfo, DanmakuCorpusParams, DanmakuGenerateParams, DanmakuGenerateResult, DanmakuStatus, DanmakuStatusParams, DanmakuTone } from './danmaku'
-import { VoiceConciergeAction, VoiceConciergeActionInput, VoiceConciergeActivity, VoiceConciergeDictionaryEntry, VoiceConciergeMemory, VoiceConciergeMode, VoiceConciergeProfile, VoiceConciergeState } from './voice-concierge'
+import { CodexVoiceOption, VoiceConciergeAction, VoiceConciergeActionInput, VoiceConciergeActivity, VoiceConciergeDictionaryEntry, VoiceConciergeMemory, VoiceConciergeMode, VoiceConciergeProfile, VoiceConciergeState, VoiceConciergeTtsSettingsInput, VolcengineAuthMode } from './voice-concierge'
 import { AgentProxySettings, AgentProxyStatus, AgentProxyTestResult } from './agent-proxy'
 import { ProviderImportPreview, ProviderImportResult } from './provider-import'
 import { z } from 'zod'
@@ -286,6 +286,22 @@ export const rpcMethods = {
   'voiceConcierge.saveDictionaryEntry': { params: z.object({ id: z.string().min(1).optional(), term: z.string().trim().min(1).max(120), aliases: z.array(z.string().trim().min(1).max(80)).max(20).optional(), note: z.string().trim().max(200).optional() }), result: VoiceConciergeDictionaryEntry },
   'voiceConcierge.removeDictionaryEntry': { params: z.object({ id: z.string().min(1) }), result: Ok },
   'voiceConcierge.setInstructions': { params: z.object({ instructions: z.string().max(2000), defaultPermissionMode: ChatPermissionMode.optional() }), result: VoiceConciergeProfile },
+  'voiceConcierge.setTtsSettings': { params: VoiceConciergeTtsSettingsInput, result: VoiceConciergeProfile },
+  'voiceConcierge.codexVoices': { params: z.object({}), result: z.object({ selected: z.string().nullable(), voices: z.array(CodexVoiceOption) }) },
+  'voiceConcierge.setCodexVoice': { params: z.object({ voice: z.string().trim().min(1).max(128) }), result: z.object({ selected: z.string() }) },
+  'voiceConcierge.previewTts': {
+    params: z.object({
+      text: z.string().trim().min(1).max(300).optional(),
+      speaker: z.string().trim().min(1).max(200).optional(),
+      resourceId: z.string().trim().min(1).max(128).optional(),
+      speechRate: z.number().int().min(-50).max(100).optional(),
+      authMode: VolcengineAuthMode.optional(),
+      appId: z.string().trim().max(128).optional(),
+      secret: z.string().trim().max(4096).optional(),
+      endpoint: z.string().trim().min(1).max(512).optional()
+    }),
+    result: z.object({ mimeType: z.string(), audioBase64: z.string() })
+  },
   'plugins.recommended': { params: z.object({}), result: z.array(RecommendedPlugin) },
   'plugins.installRecommended': { params: z.object({ id: PluginId }), result: PluginInfo },
   'plugins.list': { params: z.object({}), result: z.array(PluginInfo) },
@@ -1432,6 +1448,8 @@ export const rpcNotifications = {
   'voiceConcierge.transcript': z.object({ role: z.enum(['user', 'assistant']), delta: z.string().optional(), text: z.string().optional(), done: z.boolean(), at: z.number().int() }),
   'voiceConcierge.action': z.object({ action: VoiceConciergeAction }),
   'voiceConcierge.profileChanged': z.object({ profile: VoiceConciergeProfile }),
+  'voiceConcierge.ttsAudio': z.object({ id: z.string(), seq: z.number().int(), text: z.string(), mimeType: z.string(), audioBase64: z.string() }),
+  'voiceConcierge.ttsClear': z.object({ reason: z.string() }),
   'sources.listChanged': z.object({ sources: z.array(SourceDescriptor) }),
   'sources.autoInvestigationChanged': InstanceRef.extend({ info: AutoInvestigationInfo, run: AutoInvestigationRun.optional() }),
   'sources.updatesChanged': z.object({ summaries: z.array(SourceUpdateSummary) }),

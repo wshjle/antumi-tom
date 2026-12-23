@@ -5,9 +5,10 @@ import { perform } from '../core-store'
 import { t, useLocale } from '../i18n'
 import { useVoiceConcierge } from '../voice-concierge-store'
 import { CloseIcon } from './icons'
+import { VoiceConciergeTtsTab } from './VoiceConciergeTtsTab'
 import './voice-concierge.css'
 
-type Tab = 'memory' | 'dictionary' | 'persona'
+type Tab = 'voice' | 'memory' | 'dictionary' | 'persona'
 
 export function VoiceConciergeProfileDialog({ onClose }: { onClose(): void }) {
   useLocale((s) => s.locale)
@@ -16,7 +17,7 @@ export function VoiceConciergeProfileDialog({ onClose }: { onClose(): void }) {
   const titleId = useId()
   const profile = useVoiceConcierge((s) => s.profile)
 
-  const [tab, setTab] = useState<Tab>('memory')
+  const [tab, setTab] = useState<Tab>('voice')
   const [memoryDraft, setMemoryDraft] = useState('')
   const [termDraft, setTermDraft] = useState('')
   const [aliasesDraft, setAliasesDraft] = useState('')
@@ -158,6 +159,15 @@ export function VoiceConciergeProfileDialog({ onClose }: { onClose(): void }) {
           <button
             type="button"
             role="tab"
+            aria-selected={tab === 'voice'}
+            className="voice-concierge-tab"
+            onClick={() => setTab('voice')}
+          >
+            {t('VoiceConcierge.tabVoice')}
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={tab === 'memory'}
             className="voice-concierge-tab"
             onClick={() => setTab('memory')}
@@ -185,6 +195,10 @@ export function VoiceConciergeProfileDialog({ onClose }: { onClose(): void }) {
         </div>
 
         {error && <p className="voice-concierge-error">{error}</p>}
+
+        {tab === 'voice' && (
+          <VoiceConciergeTtsTab profile={profile} onError={setError} />
+        )}
 
         {tab === 'memory' && (
           <div className="voice-concierge-pane">

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import {
   RESERVED_MCP_SERVER_NAME,
+  CodexVoiceOption,
   agentDescriptor,
   conversationAlert,
   isHelper,
@@ -17,16 +18,24 @@ import {
   type VoiceConciergeMode,
   type VoiceConciergeProfile,
   type VoiceConciergeState,
-  type VoiceConciergeTranscript
+  type VoiceConciergeTranscript,
+  type VoiceConciergeTtsSettingsInput,
+  type VolcengineAuthMode
 } from '@antumi/protocol'
 import { createLineDecoder, type DaemonEvent } from '@antumi/protocol/node'
 import { readCodexAuth } from './agents/codex/codex-auth'
 import { applyActiveAgentProxy } from './agent-proxy'
+import type { CredentialStore } from './credential-store'
 import type { SessionHost } from './daemon-client'
 import type { EnvironmentService } from './environment-check'
 import { mcpCommand } from './mcp-command'
 import { Rejection } from './rejection'
+import { SentenceChunker, synthesizeVolcengineTts } from './volcengine-tts'
 import { VoiceConciergeStore } from './voice-concierge-store'
+
+const VOLCENGINE_CRED_PROVIDER = 'voice-concierge-volcengine'
+const VOLCENGINE_CRED_INSTANCE = 'default'
+const DEFAULT_PREVIEW_TEXT = '你好，我是 Antumi 语音管家，已经为你准备好随时待命。'
 
 const HIDDEN_CODEX_BROWSERS: readonly string[] = ['-c', 'mcp_servers.cua_repl={command="/usr/bin/true",enabled=false}']
 const NO_CODEX_MEMORIES: readonly string[] = [
@@ -64,12 +73,15 @@ export type VoiceConciergeHooks = {
   transcript: (payload: { role: 'user' | 'assistant'; delta?: string; text?: string; done: boolean; at: number }) => void
   action: (action: VoiceConciergeAction) => void
   profileChanged?: (profile: VoiceConciergeProfile) => void
+  ttsAudio?: (payload: { id: string; seq: number; text: string; mimeType: string; audioBase64: string }) => void
+  ttsClear?: (payload: { reason: string }) => void
 }
 
 export type VoiceConciergeDeps = {
   home: string
   sessions: SessionHost
   environment: EnvironmentService
+  credentials?: CredentialStore
   store?: VoiceConciergeStore
   autoTerms?: () => readonly string[]
   readAuth?: () => ReturnType<typeof readCodexAuth>
@@ -115,6 +127,13 @@ export class VoiceConciergeService {
   private readonly announceQueue: string[] = []
   private announceTimer: ReturnType<typeof setTimeout> | null = null
   private generation = 0
+  private activeTtsEngine: 'codex' | 'volcengine' = 'codex'
+  private readonly sentenceChunker = new SentenceChunker()
+  private ttsEpoch = 0
+  private ttsSeq = 0
+  private ttsAbort: AbortController | null = null
+  private ttsChain: Promise<void> = Promise.resolve()
+  private readonly rpcWaiters = new Map<number, { resolve: (result: Record<string, unknown>) => void; reject: (error: Error) => void }>()
 
   constructor(private readonly deps: VoiceConciergeDeps) {
     this.readAuth = deps.readAuth ?? (() => readCodexAuth())
@@ -123,7 +142,7 @@ export class VoiceConciergeService {
   }
 
   profile(): VoiceConciergeProfile {
-    return this.store.profile()
+    return this.store.profile(Boolean(this.volcengineSecret()))
   }
 
   async saveMemory(input: { id?: string; text: string }): Promise<VoiceConciergeMemory> {
@@ -151,13 +170,79 @@ export class VoiceConciergeService {
 
   async removeDictionaryEntry(id: string): Promise<void> {
     const removed = await this.store.removeDictionaryEntry(id)
-    if (removed) this.deps.hooks.profileChanged?.(this.store.profile())
+    if (removed) this.deps.hooks.profileChanged?.(this.profile())
   }
 
   async setInstructions(instructions: string, defaultPermissionMode?: ChatPermissionMode): Promise<VoiceConciergeProfile> {
-    const next = await this.store.setInstructions(instructions, defaultPermissionMode)
+    const next = await this.store.setInstructions(instructions, defaultPermissionMode, Boolean(this.volcengineSecret()))
     this.notifyProfileUpdated(next.instructions ? `用户更新了管家补充人设与指令：\n${next.instructions}` : '用户清空了补充人设指令，请恢复默认干练管家风格。')
     return next
+  }
+
+  async setTtsSettings(input: VoiceConciergeTtsSettingsInput): Promise<VoiceConciergeProfile> {
+    const volc = input.volcengine
+    if (volc?.clearSecret) {
+      await this.deps.credentials?.delete(VOLCENGINE_CRED_PROVIDER, VOLCENGINE_CRED_INSTANCE)
+    } else if (volc?.secret && volc.secret.trim()) {
+      await this.deps.credentials?.set(VOLCENGINE_CRED_PROVIDER, VOLCENGINE_CRED_INSTANCE, {
+        kind: 'token',
+        payload: { secret: volc.secret.trim() },
+        account: volc.appId?.trim() || null,
+        updatedAt: Date.now()
+      })
+    }
+    const next = await this.store.setTtsSettings(input, Boolean(this.volcengineSecret()))
+    this.deps.hooks.profileChanged?.(next)
+    return next
+  }
+
+  async previewTts(params: {
+    text?: string
+    speaker?: string
+    resourceId?: string
+    speechRate?: number
+    authMode?: VolcengineAuthMode
+    appId?: string
+    secret?: string
+    endpoint?: string
+  }): Promise<{ mimeType: string; audioBase64: string }> {
+    const saved = this.profile().tts.volcengine
+    const secret = params.secret?.trim() || this.volcengineSecret() || ''
+    return synthesizeVolcengineTts({
+      text: params.text?.trim() || DEFAULT_PREVIEW_TEXT,
+      speaker: params.speaker?.trim() || saved.speaker,
+      resourceId: params.resourceId?.trim() || saved.resourceId,
+      speechRate: params.speechRate ?? saved.speechRate,
+      authMode: params.authMode ?? saved.authMode,
+      appId: params.appId !== undefined ? params.appId : saved.appId,
+      secret,
+      endpoint: params.endpoint?.trim() || saved.endpoint
+    })
+  }
+
+  async codexVoices(): Promise<{ selected: string | null; voices: CodexVoiceOption[] }> {
+    await this.refreshAvailability()
+    if (!this.available) {
+      throw new Rejection('voice-concierge-unavailable', this.unavailableReason ?? 'Codex 语音不可用')
+    }
+    const result = await this.callCodexUtility('account/voiceSettings/read', {})
+    const selected = typeof result.selected === 'string' ? result.selected : null
+    const rawVoices = Array.isArray(result.voices) ? result.voices : []
+    const voices: CodexVoiceOption[] = []
+    for (const item of rawVoices) {
+      const parsed = CodexVoiceOption.safeParse(item)
+      if (parsed.success) voices.push(parsed.data)
+    }
+    return { selected, voices }
+  }
+
+  async setCodexVoice(voice: string): Promise<{ selected: string }> {
+    await this.refreshAvailability()
+    if (!this.available) {
+      throw new Rejection('voice-concierge-unavailable', this.unavailableReason ?? 'Codex 语音不可用')
+    }
+    const result = await this.callCodexUtility('account/voiceSettings/write', { voice })
+    return { selected: typeof result.selected === 'string' ? result.selected : voice }
   }
 
   seed(conversations: readonly Conversation[], tasks: readonly Task[]): void {
@@ -490,13 +575,26 @@ export class VoiceConciergeService {
       const sdp = this.pendingOfferSdp
       this.pendingOfferSdp = null
       const prompt = this.buildPrompt()
+      const currentProfile = this.profile()
+      this.activeTtsEngine = currentProfile.tts.engine === 'volcengine' && currentProfile.tts.volcengine.hasSecret
+        ? 'volcengine'
+        : 'codex'
+      const outputModality = this.activeTtsEngine === 'volcengine' ? 'text' : 'audio'
       this.realtimeStartRpcId = this.sendRpc('thread/realtime/start', {
         threadId,
-        outputModality: 'audio',
+        outputModality,
         version: 'v3',
         transport: { type: 'webrtc', sdp },
         prompt
       })
+      return
+    }
+
+    if (typeof msg.id === 'number' && this.rpcWaiters.has(msg.id)) {
+      const waiter = this.rpcWaiters.get(msg.id)!
+      this.rpcWaiters.delete(msg.id)
+      if (msg.error) waiter.reject(new Error(msg.error.message ?? 'Codex RPC failed'))
+      else waiter.resolve(msg.result ?? {})
       return
     }
 
@@ -539,6 +637,15 @@ export class VoiceConciergeService {
       const text = prev && prev.role === role && !prev.done ? `${prev.text}${delta}` : delta
       this.transcript = { role, text, done: false, at: now }
       this.activity = role === 'assistant' ? 'speaking' : 'listening'
+      if (this.activeTtsEngine === 'volcengine') {
+        if (role === 'user') {
+          this.cancelTts('user-interrupted')
+        } else {
+          for (const sentence of this.sentenceChunker.push(delta)) {
+            this.enqueueVolcengineSpeech(sentence)
+          }
+        }
+      }
       this.deps.hooks.transcript({ role, delta, text, done: false, at: now })
       this.emitChanged()
       return
@@ -548,8 +655,18 @@ export class VoiceConciergeService {
       const role = params.role === 'user' ? 'user' : 'assistant'
       const text = typeof params.text === 'string' ? params.text : ''
       const now = Date.now()
+      const prev = this.transcript
       this.transcript = { role, text, done: true, at: now }
       this.activity = role === 'user' ? 'thinking' : (this.muted ? 'idle' : 'listening')
+      if (this.activeTtsEngine === 'volcengine' && role === 'assistant') {
+        const tail = this.sentenceChunker.flush()
+        if (tail.length > 0) {
+          for (const sentence of tail) this.enqueueVolcengineSpeech(sentence)
+        } else if (text.trim() && !(prev && prev.role === 'assistant' && !prev.done)) {
+          // Some turns emit only transcript/done without prior deltas.
+          this.enqueueVolcengineSpeech(text)
+        }
+      }
       this.deps.hooks.transcript({ role, text, done: true, at: now })
       this.emitChanged()
       return
@@ -598,6 +715,11 @@ export class VoiceConciergeService {
   }
 
   private async teardownSession(): Promise<void> {
+    this.cancelTts('session-stopped')
+    for (const waiter of this.rpcWaiters.values()) {
+      waiter.reject(new Error('语音会话已停止'))
+    }
+    this.rpcWaiters.clear()
     if (this.announceTimer) {
       clearTimeout(this.announceTimer)
       this.announceTimer = null
@@ -624,7 +746,7 @@ export class VoiceConciergeService {
   }
 
   private notifyProfileUpdated(developerNote: string): void {
-    this.deps.hooks.profileChanged?.(this.store.profile())
+    this.deps.hooks.profileChanged?.(this.profile())
     if (this.statusValue === 'active' && this.threadId && this.sessionId) {
       this.sendRpc('thread/realtime/appendText', {
         threadId: this.threadId,
@@ -632,6 +754,125 @@ export class VoiceConciergeService {
         text: developerNote
       })
     }
+  }
+
+  private volcengineSecret(): string | null {
+    const secret = this.deps.credentials?.get(VOLCENGINE_CRED_PROVIDER, VOLCENGINE_CRED_INSTANCE)?.payload.secret
+    return secret?.trim() || null
+  }
+
+  private cancelTts(reason: string): void {
+    this.ttsEpoch++
+    this.sentenceChunker.reset()
+    this.ttsAbort?.abort()
+    this.ttsAbort = null
+    this.deps.hooks.ttsClear?.({ reason })
+  }
+
+  private enqueueVolcengineSpeech(text: string): void {
+    const clean = text.trim()
+    if (!clean) return
+    const secret = this.volcengineSecret()
+    if (!secret) return
+    const cfg = this.profile().tts.volcengine
+    const epoch = this.ttsEpoch
+    const seq = ++this.ttsSeq
+    const id = randomUUID()
+    const abort = new AbortController()
+    this.ttsAbort = abort
+
+    this.ttsChain = this.ttsChain.then(async () => {
+      if (epoch !== this.ttsEpoch || this.statusValue !== 'active') return
+      try {
+        const audio = await synthesizeVolcengineTts({
+          text: clean,
+          speaker: cfg.speaker,
+          resourceId: cfg.resourceId,
+          speechRate: cfg.speechRate,
+          authMode: cfg.authMode,
+          appId: cfg.appId,
+          secret,
+          endpoint: cfg.endpoint,
+          signal: abort.signal
+        })
+        if (epoch !== this.ttsEpoch || this.statusValue !== 'active') return
+        this.deps.hooks.ttsAudio?.({
+          id,
+          seq,
+          text: clean,
+          mimeType: audio.mimeType,
+          audioBase64: audio.audioBase64
+        })
+      } catch (error) {
+        if (epoch !== this.ttsEpoch || abort.signal.aborted) return
+        console.error('[antumi-core] Volcengine TTS synthesis failed:', error instanceof Error ? error.message : error)
+      }
+    })
+  }
+
+  // Calls a lightweight Codex app-server utility RPC (e.g. account/voiceSettings/*), reusing
+  // the live concierge process when running or spawning a short-lived process otherwise.
+  private async callCodexUtility(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (this.sessionId && this.statusValue === 'active') {
+      const id = this.sendRpc(method, params)
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.rpcWaiters.delete(id)
+          reject(new Error('查询 Codex 音色超时'))
+        }, 10_000)
+        this.rpcWaiters.set(id, {
+          resolve: (res) => { clearTimeout(timer); resolve(res) },
+          reject: (err) => { clearTimeout(timer); reject(err) }
+        })
+      })
+    }
+
+    const proxy = applyActiveAgentProxy('codex')
+    const { sessionId } = await this.deps.sessions.request('spawnPipe', {
+      agent: 'codex',
+      command: 'codex',
+      args: ['app-server', ...HIDDEN_CODEX_BROWSERS, ...NO_CODEX_MEMORIES],
+      cwd: homedir(),
+      env: proxy.env,
+      ...(proxy.unsetEnv.length ? { unsetEnv: proxy.unsetEnv } : {})
+    })
+    return new Promise((resolve, reject) => {
+      let settled = false
+      const finish = (fn: () => void) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        unsub()
+        void this.deps.sessions.request('kill', { sessionId }).catch(() => {})
+        fn()
+      }
+      const timer = setTimeout(() => finish(() => reject(new Error('读取 Codex 音色超时'))), 12_000)
+      const write = (obj: Record<string, unknown>) => {
+        void this.deps.sessions.request('write', { sessionId, data: `${JSON.stringify(obj)}\n` }).catch(() => {})
+      }
+      const decode = createLineDecoder((line) => {
+        let msg: RpcMsg
+        try { msg = JSON.parse(line) as RpcMsg } catch { return }
+        if (msg.id === 1) {
+          if (msg.error) return finish(() => reject(new Error(msg.error?.message ?? 'Codex 初始化失败')))
+          write({ method: 'initialized' })
+          write({ id: 2, method, params })
+        } else if (msg.id === 2) {
+          if (msg.error) return finish(() => reject(new Error(msg.error?.message ?? `Codex ${method} 失败`)))
+          finish(() => resolve(msg.result ?? {}))
+        }
+      })
+      const unsub = this.deps.sessions.onEvent((event) => {
+        if (event.sessionId !== sessionId) return
+        if (event.event === 'data') decode(event.data)
+        else if (event.event === 'exit') finish(() => reject(new Error(`Codex 进程提前退出 (${event.exitCode})`)))
+      })
+      write({
+        id: 1,
+        method: 'initialize',
+        params: { clientInfo: { name: 'antumi-concierge', version: '0.1.0' }, capabilities: { experimentalApi: true } }
+      })
+    })
   }
 
   private buildPrompt(): string {

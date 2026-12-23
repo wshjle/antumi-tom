@@ -4,7 +4,7 @@ import { mergeCliStatuses } from './agent-cli-state'
 import { getLocale, t } from './i18n'
 import { accountsSupported, activeAccount, forChannels, isHelper, sourceRunStop, usageAccount, type AccountCredits, type AccountKey, type AgentAccounts } from '@antumi/protocol'
 import { useEffect, useMemo, useState } from 'react'
-import { emitVoiceConciergeSdp, emitVoiceConciergeTranscript, useVoiceConcierge } from './voice-concierge-store'
+import { emitVoiceConciergeSdp, emitVoiceConciergeTranscript, emitVoiceConciergeTtsAudio, emitVoiceConciergeTtsClear, useVoiceConcierge } from './voice-concierge-store'
 import { create } from 'zustand'
 import {
   RpcError,
@@ -1943,7 +1943,11 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
           rpc.on('voiceConcierge.action', ({ action }) => useVoiceConcierge.getState().applyAction(action))
           rpc.on('voiceConcierge.profileChanged', ({ profile }) => useVoiceConcierge.getState().applyProfile(profile))
         }
-        if (full) rpc.on('voiceConcierge.sdp', (payload) => emitVoiceConciergeSdp(payload))
+        if (full) {
+          rpc.on('voiceConcierge.sdp', (payload) => emitVoiceConciergeSdp(payload))
+          rpc.on('voiceConcierge.ttsAudio', (payload) => emitVoiceConciergeTtsAudio(payload))
+          rpc.on('voiceConcierge.ttsClear', ({ reason }) => emitVoiceConciergeTtsClear(reason))
+        }
         rpc.on('tasks.changed', ({ task }) => {
           if (!initialized) taskChanges.set(task.id, task)
           useCore.setState((s) => ({ tasks: { ...s.tasks, [task.id]: task } }))
