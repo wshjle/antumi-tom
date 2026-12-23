@@ -1,6 +1,7 @@
 import { WechatRemoteService } from './wechat-remote'
 import { WechatRemoteStore } from './wechat-remote-store'
 import { VoiceConciergeService } from './voice-concierge-service'
+import { AuroraIntegrationService } from './aurora-integration'
 import { AgentProxyService, setActiveAgentProxy } from './agent-proxy'
 import { SourceFixService } from './source-fix-service'
 import { deliverSourceFix } from './source-fix-delivery'
@@ -130,6 +131,7 @@ timestampConsole()
 process.on('exit', (code) => console.log(`[antumi-core] exiting with code ${code}`))
 const paths = antumiPaths()
 let voiceConcierge: VoiceConciergeService | null = null
+let auroraIntegration: AuroraIntegrationService | null = null
 await mkdir(paths.home, { recursive: true, mode: 0o700 })
 const homeLock = claimCoreHome(paths.home)
 if (!homeLock) {
@@ -964,7 +966,10 @@ const worktreeAutoClean = new WorktreeAutoClean(
 // Before the daemon connects: a chat stage it still runs is taken back with these settings.
 const skills = new SkillsLibrary(paths.skills, (repos) => server?.broadcast('skills.changed', { repos: [...repos] }), { legacySkills: () => knowledgeBaseSkills(chatSettings.current().knowledgeBase ?? null) })
 await skills.load()
-const mcpServers = new McpServerStore(paths.mcpServers, credentials, (servers) => server?.broadcast('mcpServers.changed', { servers: [...servers] }))
+const mcpServers = new McpServerStore(paths.mcpServers, credentials, (servers) => {
+  server?.broadcast('mcpServers.changed', { servers: [...servers] })
+  auroraIntegration?.onMcpServersChanged()
+})
 await mcpServers.load()
 const modelProviders = new ModelProviderStore(paths.modelProviders, credentials, (providers) => server?.broadcast('modelProviders.changed', { providers }))
 await modelProviders.load()
@@ -1326,6 +1331,9 @@ voiceConcierge = new VoiceConciergeService({
   sessions: daemon,
   environment,
   credentials,
+  beforeStart: async () => {
+    await auroraIntegration?.refresh()
+  },
   userMcp: (selected) => mcpServers
     .forAgent('codex')
     .filter((entry) => selected === null || selected.includes(entry.name))
@@ -1333,18 +1341,34 @@ voiceConcierge = new VoiceConciergeService({
   autoTerms: () => [
     ...projects.recent().map((p) => path.basename(p)).filter(Boolean),
     ...profiles.list().filter((p) => !p.archivedAt).map((p) => p.name),
-    ...squads.list().filter((s) => !s.archivedAt).map((s) => s.name)
+    ...squads.list().filter((s) => !s.archivedAt).map((s) => s.name),
+    ...(auroraIntegration?.projectTerms() ?? [])
   ],
   hooks: {
-    changed: (state) => server?.broadcast('voiceConcierge.changed', { state }),
+    changed: (state) => {
+      server?.broadcast('voiceConcierge.changed', { state })
+      auroraIntegration?.onVoiceChanged()
+    },
     sdp: (payload) => server?.broadcast('voiceConcierge.sdp', payload),
     transcript: (payload) => server?.broadcast('voiceConcierge.transcript', payload),
     action: (action) => server?.broadcast('voiceConcierge.action', { action }),
-    profileChanged: (profile) => server?.broadcast('voiceConcierge.profileChanged', { profile }),
+    profileChanged: (profile) => {
+      server?.broadcast('voiceConcierge.profileChanged', { profile })
+      auroraIntegration?.onVoiceChanged()
+    },
     ttsAudio: (payload) => server?.broadcast('voiceConcierge.ttsAudio', payload),
     ttsClear: (payload) => server?.broadcast('voiceConcierge.ttsClear', payload)
   }
 })
+auroraIntegration = new AuroraIntegrationService({
+  home: paths.home,
+  mcpServers,
+  voiceConcierge,
+  changed: (state) => server?.broadcast('aurora.changed', { state })
+})
+await auroraIntegration.refresh().catch((error: unknown) =>
+  console.error('[antumi-core] initial Aurora gateway detection failed:', error instanceof Error ? error.message : error)
+)
 wechat = new WechatRemoteService(wechatStore, {
   credentials,
   get: (id) => conversations.get(id),
@@ -1367,7 +1391,7 @@ server = await startRpcServer({
     sweeper: attachmentSweeper
   }, terminals, worktrees, browser, awake, terminalCommands, limits, runs, turns, chatSettings, environment, schedules, chatCommands, routines, discussions, wire, () => { server?.broadcast('git.changed', {}); profiles.tick() }, squads, todos, plugins, skills, mcpServers, smallModels, projectConfigs, modelProviders, sessionImports, accounts, cliMaintenance, analytics, automation, pets, new ProjectStar(sources), profiles, bookmarks, browserHistory, sourceUpdates,
     // Each client gets the links on hosts it reads (pull-request-readers).
-    { store: pullRequestStore, changed: (taskId, links) => server?.connections.forEach((connection) => connection.notify('pullRequests.changed', { taskId, links: linksFor(connection, links) })), ready: (service) => { pullRequests.current = service } }, browserSites, mobile, channels, squadCalls, writeback, agentProxy, wechat, memories, danmakuCorpus, workbuddy.plugins, agentConfiguration, () => { setImmediate(() => void shutdown()) }, voiceConcierge)
+    { store: pullRequestStore, changed: (taskId, links) => server?.connections.forEach((connection) => connection.notify('pullRequests.changed', { taskId, links: linksFor(connection, links) })), ready: (service) => { pullRequests.current = service } }, browserSites, mobile, channels, squadCalls, writeback, agentProxy, wechat, memories, danmakuCorpus, workbuddy.plugins, agentConfiguration, () => { setImmediate(() => void shutdown()) }, voiceConcierge, auroraIntegration)
 })
 await writeCoreEndpoint({ port: server.port, token, pid: process.pid, protocolVersion: PROTOCOL_VERSION, version: packageJson.version })
 mobile.seed(conversations.list(true, true, true))
@@ -1389,6 +1413,7 @@ schedules.start()
 autoArchive.start()
 worktreeAutoClean.start()
 environment.start()
+auroraIntegration.startWatching()
 refreshAwake()
 // Recent projects from before worktrees stopped being offered. One Antumi laid out and has since
 // removed can no longer be traced to its repository: it is only dropped.
@@ -1436,6 +1461,7 @@ async function shutdown(): Promise<void> {
   await squadCalls?.close()
   await profiles.close()
   await squads.close()
+  auroraIntegration?.close()
   await voiceConcierge?.close()
   discussions.close()
   sourceUpdates?.stop()

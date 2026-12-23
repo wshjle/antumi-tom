@@ -93,6 +93,8 @@ export type VoiceConciergeDeps = {
   credentials?: CredentialStore
   store?: VoiceConciergeStore
   autoTerms?: () => readonly string[]
+  /** Hook executed right before resolving mounted MCP servers when starting a voice session. */
+  beforeStart?: () => Promise<void>
   /** Resolves external user MCP servers to mount into the concierge Codex app-server. */
   userMcp?: (selected: readonly string[] | null) => readonly AgentMcpServer[]
   readAuth?: () => ReturnType<typeof readCodexAuth>
@@ -161,6 +163,10 @@ export class VoiceConciergeService {
 
   profile(): VoiceConciergeProfile {
     return this.store.profile(Boolean(this.volcengineSecret()))
+  }
+
+  hasMountedMcp(name: string): boolean {
+    return this.mountedMcpNames.includes(name)
   }
 
   async saveMemory(input: { id?: string; text: string }): Promise<VoiceConciergeMemory> {
@@ -339,6 +345,7 @@ export class VoiceConciergeService {
     this.pendingInstructions = params.instructions?.trim() || null
     this.emitChanged()
 
+    await this.deps.beforeStart?.().catch(() => {})
     const mcp = mcpCommand('--home', this.deps.home, '--tool-set', 'concierge')
     const extraMcp = this.deps.userMcp?.(this.store.profile().mcpServers) ?? []
     this.mountedMcpNames = extraMcp.map((server) => server.name)
@@ -785,6 +792,7 @@ export class VoiceConciergeService {
     this.initRpcId = null
     this.threadStartRpcId = null
     this.realtimeStartRpcId = null
+    this.mountedMcpNames = []
     if (!sid) return
     if (tid) {
       const stopFrame = `${JSON.stringify({ id: this.nextRpcId++, method: 'thread/realtime/stop', params: { threadId: tid } })}\n`

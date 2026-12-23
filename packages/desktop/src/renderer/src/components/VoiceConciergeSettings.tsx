@@ -13,10 +13,13 @@ import { getLocale, t, useLocale } from '../i18n'
 import { setPreference, usePreferences } from '../preferences'
 import {
   setVoiceConciergeMode,
+  startVoiceConcierge,
+  stopVoiceConcierge,
   toggleVoiceConcierge,
   toggleVoiceConciergeMute
 } from '../voice-concierge-audio'
 import { useVoiceConcierge } from '../voice-concierge-store'
+import { AuroraStatusRow } from './AuroraStatusRow'
 import { CopyButton } from './CopyButton'
 import { AgentIcon, BookIcon, BookmarkIcon, PlugIcon, RefreshIcon, SlidersIcon, SparkIcon } from './icons'
 import { Segmented, SettingsGroup, SettingsRow } from './SettingsControls'
@@ -546,6 +549,12 @@ export function VoiceConciergeSettings() {
 
           {mcpSupported && (
             <SettingsGroup title={t('VoiceConcierge.mcpSectionTitle')} icon={<PlugIcon />}>
+              <AuroraStatusRow
+                onRestartVoice={async () => {
+                  await stopVoiceConcierge()
+                  await startVoiceConcierge()
+                }}
+              />
               <SettingsRow
                 label={t('VoiceConcierge.mcpModeLabel')}
                 description={profile.mcpServers === null ? t('VoiceConcierge.mcpModeAllHint') : t('VoiceConcierge.mcpModeCustomHint')}

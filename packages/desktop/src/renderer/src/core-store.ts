@@ -41,6 +41,7 @@ import {
   type SavedChatCommand,
   type SkillRepo,
   type McpServer,
+  type AuroraIntegrationState,
   type ModelProvider,
   type Conversation,
   type ConversationConfiguration,
@@ -276,6 +277,8 @@ export type CoreState = {
   skillRepos: SkillRepo[]
   // The user's MCP servers (Settings → MCP), on a core that keeps them.
   mcpServers: McpServer[]
+  // Live auto-discovery and connection status of local Aurora Studio gateway.
+  aurora: AuroraIntegrationState | null
   // The user's model providers (Settings → 服务商), on a core that keeps them.
   modelProviders: ModelProvider[]
   login: LoginState | null
@@ -387,6 +390,7 @@ export const useCore = create<CoreState>()(() => ({
   chatCommands: [],
   skillRepos: [],
   mcpServers: [],
+  aurora: null,
   modelProviders: [],
   login: null
 }))
@@ -1754,6 +1758,28 @@ export function useMcpServersSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('mcp-servers') ?? false)
 }
 
+export function useAuroraSupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('aurora-integration') ?? false)
+}
+
+export async function refreshAuroraStatus(): Promise<AuroraIntegrationState | null> {
+  const { rpc } = useCore.getState()
+  if (!rpc || !rpc.features.includes('aurora-integration')) return null
+  try {
+    const state = await rpc.call('aurora.status', {})
+    useCore.setState({ aurora: state })
+    return state
+  } catch {
+    return null
+  }
+}
+
+export async function detectAurora(options?: { restoreAuto?: boolean }): Promise<AuroraIntegrationState | null> {
+  const state = await perform((rpc) => rpc.call('aurora.detect', options ?? {}))
+  if (state) useCore.setState({ aurora: state })
+  return state
+}
+
 export function useUsageLimitSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('usage-limit') ?? false)
 }
@@ -2026,6 +2052,7 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
         if (full) rpc.on('chatCommands.changed', ({ commands }) => useCore.setState({ chatCommands: commands }))
         if (full) rpc.on('skills.changed', ({ repos }) => useCore.setState({ skillRepos: repos }))
         if (full) rpc.on('mcpServers.changed', ({ servers }) => useCore.setState({ mcpServers: servers }))
+        if (full) rpc.on('aurora.changed', ({ state }) => useCore.setState({ aurora: state }))
         if (full) rpc.on('modelProviders.changed', ({ providers }) => useCore.setState({ modelProviders: providers }))
         let pluginsChanged = false
         if (full) rpc.on('plugins.changed', ({ plugins }) => { pluginsChanged = true; receivePlugins(plugins) })
@@ -2098,6 +2125,7 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
         if (full && rpc.features.includes('chat-commands')) void rpc.call('chatCommands.list', {}).then((chatCommands) => useCore.setState({ chatCommands })).catch(() => {})
         if (full && rpc.features.includes('skills-library')) void rpc.call('skills.list', {}).then((skillRepos) => useCore.setState({ skillRepos })).catch(() => {})
         if (full && rpc.features.includes('mcp-servers')) void rpc.call('mcpServers.list', {}).then((mcpServers) => useCore.setState({ mcpServers })).catch(() => {})
+        if (full && rpc.features.includes('aurora-integration')) void rpc.call('aurora.status', {}).then((aurora) => useCore.setState({ aurora })).catch(() => {})
         // A list that answers after a change was announced would be the older of the two.
         if (full && rpc.features.includes('plugins')) void rpc.call('plugins.list', {}).then((plugins) => { if (!pluginsChanged) receivePlugins(plugins) }).catch(() => {})
         const accounts = full && rpc.features.includes('agent-accounts') ? await rpc.call('accounts.list', {}).catch(() => null) : null
@@ -2147,7 +2175,7 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
         // Fall through to retry; the badge already shows we're not connected.
       }
       // A sign-in belongs to the connection that started it; core has dropped it.
-      useCore.setState({ rpc: null, connection: 'connecting', login: null, environment: null })
+      useCore.setState({ rpc: null, connection: 'connecting', login: null, environment: null, aurora: null })
       useVoiceConcierge.getState().reset()
       await sleep(RETRY_MS)
     }

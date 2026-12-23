@@ -102,6 +102,7 @@ import { workbuddyDrawing } from './agents/workbuddy/workbuddy-drawing'
 import { workbuddyFilming } from './agents/workbuddy/workbuddy-filming'
 import type { WorkbuddyPlugins } from './agents/workbuddy/workbuddy-plugins'
 import type { VoiceConciergeService } from './voice-concierge-service'
+import type { AuroraIntegrationService } from './aurora-integration'
 import { startVideo, videoModels, videoStatus } from './agents/workbuddy/workbuddy-video'
 import { downloadVideo } from './agents/workbuddy/workbuddy-download'
 
@@ -164,7 +165,8 @@ export function createRpcHandlers(
   workbuddyPlugins?: WorkbuddyPlugins,
   agentConfiguration?: AgentConfigurationService,
   requestShutdown?: () => void,
-  voiceConcierge?: VoiceConciergeService
+  voiceConcierge?: VoiceConciergeService,
+  auroraIntegration?: AuroraIntegrationService
 ): RpcHandlers {
   const writer = (): SourceWriteback => {
     if (!writeback) throw new Rejection('source-writeback-unavailable')
@@ -182,7 +184,11 @@ export function createRpcHandlers(
     if (!voiceConcierge) throw new Rejection('voice-concierge-unavailable', '语音管家服务未启用')
     return voiceConcierge
   }
-  const hello = () => ({ protocolVersion: PROTOCOL_VERSION, serverVersion: packageJson.version, home: { path: homedir(), windows: process.platform === 'win32' }, worktreesDefault: worktrees.defaultRoot(), features: CORE_FEATURES.filter((feature) => (feature !== 'agent-configuration-transfer' || Boolean(agentConfiguration)) && (feature !== 'agent-proxy' || Boolean(agentProxy)) && (!['agent-profiles', 'agent-profile-avatar'].includes(feature) || Boolean(profiles)) && (!['agent-memory', 'agent-memory-review'].includes(feature) || Boolean(memories)) && (feature !== 'project-star' || Boolean(projectStar)) && (feature !== 'bookmarks' || Boolean(bookmarks)) && (feature !== 'browser-history' || Boolean(browserHistory)) && (feature !== 'browser-sites' || Boolean(browserSites)) && (feature !== 'pets' || Boolean(pets)) && (!['squads', 'squad-permission-mode', 'squad-avatar'].includes(feature) || Boolean(squads)) && (feature !== 'squad-calls' || Boolean(squadCalls)) && (!['plugins', 'plugin-recommendations', 'plugin-packages', 'plugin-pages'].includes(feature) || Boolean(plugins)) && (!['skills-library', 'skills-search', 'skills-activation'].includes(feature) || Boolean(skills)) && (feature !== 'mcp-servers' || Boolean(mcpServers)) && (feature !== 'small-model-stats' || Boolean(smallModels)) && (!['model-providers', 'model-provider-models', 'cc-switch-import'].includes(feature) || Boolean(modelProviders)) && (feature !== 'agent-accounts' || Boolean(accounts)) && (feature !== 'pull-requests' || Boolean(pullRequests)) && (!['mobile', 'mobile-project-folders'].includes(feature) || Boolean(mobile)) && (feature !== 'mobile-push-harmony' || Boolean(mobile?.pushesToHarmony())) && (feature !== 'wechat-remote' || Boolean(wechat)) && (!['channels', 'channel-readiness', 'channel-tasks', 'channel-task-reports', 'channel-task-cards', 'channel-platform-tools'].includes(feature) || Boolean(channels)) && (feature !== 'attachment-sweep' || Boolean(attachments.sweeper)) && (!['source-writeback', 'source-writeback-lanes', 'source-writeback-per-type'].includes(feature) || Boolean(writeback)) && (feature !== 'voice-concierge' || Boolean(voiceConcierge))) })
+  const auroraService = (): AuroraIntegrationService => {
+    if (!auroraIntegration) throw new Rejection('aurora-unavailable', 'Aurora 自动发现服务未启用')
+    return auroraIntegration
+  }
+  const hello = () => ({ protocolVersion: PROTOCOL_VERSION, serverVersion: packageJson.version, home: { path: homedir(), windows: process.platform === 'win32' }, worktreesDefault: worktrees.defaultRoot(), features: CORE_FEATURES.filter((feature) => (feature !== 'agent-configuration-transfer' || Boolean(agentConfiguration)) && (feature !== 'agent-proxy' || Boolean(agentProxy)) && (!['agent-profiles', 'agent-profile-avatar'].includes(feature) || Boolean(profiles)) && (!['agent-memory', 'agent-memory-review'].includes(feature) || Boolean(memories)) && (feature !== 'project-star' || Boolean(projectStar)) && (feature !== 'bookmarks' || Boolean(bookmarks)) && (feature !== 'browser-history' || Boolean(browserHistory)) && (feature !== 'browser-sites' || Boolean(browserSites)) && (feature !== 'pets' || Boolean(pets)) && (!['squads', 'squad-permission-mode', 'squad-avatar'].includes(feature) || Boolean(squads)) && (feature !== 'squad-calls' || Boolean(squadCalls)) && (!['plugins', 'plugin-recommendations', 'plugin-packages', 'plugin-pages'].includes(feature) || Boolean(plugins)) && (!['skills-library', 'skills-search', 'skills-activation'].includes(feature) || Boolean(skills)) && (feature !== 'mcp-servers' || Boolean(mcpServers)) && (feature !== 'small-model-stats' || Boolean(smallModels)) && (!['model-providers', 'model-provider-models', 'cc-switch-import'].includes(feature) || Boolean(modelProviders)) && (feature !== 'agent-accounts' || Boolean(accounts)) && (feature !== 'pull-requests' || Boolean(pullRequests)) && (!['mobile', 'mobile-project-folders'].includes(feature) || Boolean(mobile)) && (feature !== 'mobile-push-harmony' || Boolean(mobile?.pushesToHarmony())) && (feature !== 'wechat-remote' || Boolean(wechat)) && (!['channels', 'channel-readiness', 'channel-tasks', 'channel-task-reports', 'channel-task-cards', 'channel-platform-tools'].includes(feature) || Boolean(channels)) && (feature !== 'attachment-sweep' || Boolean(attachments.sweeper)) && (!['source-writeback', 'source-writeback-lanes', 'source-writeback-per-type'].includes(feature) || Boolean(writeback)) && (feature !== 'voice-concierge' || Boolean(voiceConcierge)) && (feature !== 'aurora-integration' || Boolean(auroraIntegration))) })
   const channelService = (): ChannelService => {
     if (!channels) throw new Rejection('channels-unavailable')
     return channels
@@ -740,6 +746,8 @@ export function createRpcHandlers(
     'voiceConcierge.setTtsSettings': (params) => conciergeService().setTtsSettings(params),
     'voiceConcierge.codexVoices': () => conciergeService().codexVoices(),
     'voiceConcierge.setCodexVoice': ({ voice }) => conciergeService().setCodexVoice(voice),
+    'aurora.status': () => auroraService().refresh(),
+    'aurora.detect': ({ restoreAuto }) => auroraService().refresh({ restoreAuto, forceEmit: true }),
     'voiceConcierge.previewTts': (params) => conciergeService().previewTts(params),
     'system.hello': ({ client, reads }, connection) => {
       connection.reads = new Set(reads ?? [])

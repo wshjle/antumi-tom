@@ -2,8 +2,9 @@ import { SupportActions } from './ContactAuthor'
 import { localized, t, tr } from '../i18n'
 import { useEffect, useId, useState, type FormEvent } from 'react'
 import { AGENT_KINDS, agentDescriptor, McpServerName, type AgentKind, type McpImportCandidate, type McpProbe, type McpServer, type McpServerInput } from '@antumi/protocol'
-import { perform, useCore } from '../core-store'
+import { perform, useAuroraSupported, useCore } from '../core-store'
 import { agentLabel } from '../labels'
+import { AuroraStatusRow } from './AuroraStatusRow'
 import { Segmented, SettingsGroup, Toggle } from './SettingsControls'
 import { SettingsEmptyState } from './SettingsEmptyState'
 import { DownloadIcon, PlugIcon } from './icons'
@@ -355,6 +356,7 @@ function ImportPanel({ onDone }: { onDone: (imported: string[]) => void }) {
 // with nothing written into the agents' own configuration.
 export function McpSettingsSection() {
   const connected = useCore((s) => s.connection === 'connected')
+  const auroraSupported = useAuroraSupported()
   const servers = useCore((s) => s.mcpServers)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [importing, setImporting] = useState(false)
@@ -374,6 +376,11 @@ export function McpSettingsSection() {
   if (importing) return <ImportPanel onDone={(imported) => { setImporting(false); imported.forEach((name) => void probe(name)) }} />
   return (
     <>
+      {auroraSupported && (
+        <SettingsGroup title={t('AuroraIntegration.sectionTitle')} icon={<PlugIcon />}>
+          <AuroraStatusRow />
+        </SettingsGroup>
+      )}
       {servers.length === 0 ? <SettingsEmptyState icon={<PlugIcon />} title={t('McpSettingsSection.emptyTitle')} actions={<>
         <button type="button" className="button primary" onClick={() => setDraft(NEW_DRAFT)}>{t('McpSettingsSection.addServer')}</button>
         <button type="button" className="button" onClick={() => setImporting(true)}>{t('McpSettingsSection.importFromClaudeCodexCursor')}</button>

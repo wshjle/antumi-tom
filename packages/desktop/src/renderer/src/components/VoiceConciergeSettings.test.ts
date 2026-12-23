@@ -134,4 +134,96 @@ describe('VoiceConciergeSettings', () => {
     expect(html).toContain('WebRTC ICE failed')
     expect(html).toContain('检查代理设置')
   })
+
+  it('shows Aurora Studio auto-bridge status, clear hints when undetected, and re-detect / restore / reconnect controls', () => {
+    const rpc = connection(['voice-concierge', 'mcp-servers', 'aurora-integration'])
+    useCore.setState({
+      ...useCore.getInitialState(),
+      connection: 'connected',
+      rpc,
+      aurora: {
+        status: 'not-found',
+        mcpState: 'missing',
+        mcpServerName: null,
+        controlDir: '/tmp/aurora/control',
+        instances: [],
+        voiceMounted: false,
+        voiceExcludedBySelection: false,
+        needsVoiceRestart: false,
+        checkedAt: 1
+      }
+    }, true)
+    const missingHtml = renderToStaticMarkup(createElement(VoiceConciergeSettings))
+    expect(missingHtml).toContain('Aurora Studio 网关')
+    expect(missingHtml).toContain('未检测到')
+    expect(missingHtml).toContain('常驻本机控制网关')
+    expect(missingHtml).toContain('重新检测')
+
+    useCore.setState({
+      aurora: {
+        status: 'connected',
+        mcpState: 'auto',
+        mcpServerName: 'aurora',
+        controlDir: '/tmp/aurora/control',
+        instances: [{
+          instance: 'a'.repeat(32),
+          project: '/tmp/SkylineRPG',
+          projectName: 'SkylineRPG',
+          pid: 1234,
+          tier: 'direct',
+          readOnly: false,
+          actions: ['windows.list']
+        }],
+        voiceMounted: true,
+        voiceExcludedBySelection: false,
+        needsVoiceRestart: false,
+        checkedAt: 2
+      }
+    })
+    const connectedHtml = renderToStaticMarkup(createElement(VoiceConciergeSettings))
+    expect(connectedHtml).toContain('已连接 · SkylineRPG')
+    expect(connectedHtml).toContain('L1 直连控制')
+
+    useCore.setState({
+      aurora: {
+        status: 'connected',
+        mcpState: 'auto',
+        mcpServerName: 'aurora',
+        controlDir: '/tmp/aurora/control',
+        instances: [{
+          instance: 'a'.repeat(32),
+          project: '/tmp/SkylineRPG',
+          projectName: 'SkylineRPG',
+          pid: 1234,
+          tier: 'direct',
+          readOnly: false,
+          actions: ['windows.list']
+        }],
+        voiceMounted: false,
+        voiceExcludedBySelection: false,
+        needsVoiceRestart: true,
+        checkedAt: 3
+      }
+    })
+    const restartHtml = renderToStaticMarkup(createElement(VoiceConciergeSettings))
+    expect(restartHtml).toContain('待重连语音生效')
+    expect(restartHtml).toContain('重连语音生效')
+
+    useCore.setState({
+      aurora: {
+        status: 'connected',
+        mcpState: 'dismissed',
+        mcpServerName: null,
+        controlDir: '/tmp/aurora/control',
+        instances: [],
+        voiceMounted: false,
+        voiceExcludedBySelection: false,
+        needsVoiceRestart: false,
+        checkedAt: 4
+      }
+    })
+    const dismissedHtml = renderToStaticMarkup(createElement(VoiceConciergeSettings))
+    expect(dismissedHtml).toContain('已取消自动接入')
+    expect(dismissedHtml).toContain('恢复自动接入')
+  })
 })

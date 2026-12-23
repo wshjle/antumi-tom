@@ -5,6 +5,7 @@ import { antumiHome, writePrivateJson } from '@antumi/protocol/node'
 import { runUserMcp } from './user-mcp-launch'
 import { serveChannelMcp } from './mcp-channel-tools'
 import { serveConciergeMcp } from './mcp-concierge-tools'
+import { serveAuroraMcp } from './aurora-bridge'
 
 // Antumi's MCP server, a process of its own that an agent starts over stdio: core configures it
 // for every chat (see mcpCommand), and it reaches core over RPC like any other client.
@@ -26,7 +27,9 @@ const { values } = parseArgs({
     'tool-set': { type: 'string' },
     'read-only': { type: 'boolean' },
     // Forward MCP notifications/message announcements to Antumi's active voice concierge.
-    announce: { type: 'boolean' }
+    announce: { type: 'boolean' },
+    // Optional override for Aurora Studio's persistent local control directory (used by tests).
+    'control-dir': { type: 'string' }
   }
 })
 
@@ -38,6 +41,8 @@ const channelConversation = values['tool-set'] === 'channel' ? values.conversati
 // An unknown tool set serves nothing rather than everything.
 const served = values['tool-set'] === 'concierge'
   ? serveConciergeMcp(values.home, ready)
+  : values['tool-set'] === 'aurora'
+  ? serveAuroraMcp(values.home, ready, { controlDir: values['control-dir'], announce: Boolean(values.announce) })
   : values['tool-set'] !== undefined
   ? channelConversation ? serveChannelMcp(values.home, channelConversation, ready) : Promise.reject(new Error(`unknown tool set ${values['tool-set']}`))
   : values.run
