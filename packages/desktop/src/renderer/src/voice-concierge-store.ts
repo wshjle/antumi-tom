@@ -31,7 +31,8 @@ export const INITIAL_VOICE_CONCIERGE_PROFILE: VoiceConciergeProfile = {
   dictionary: [],
   instructions: '',
   defaultPermissionMode: 'bypass',
-  tts: DEFAULT_VOICE_CONCIERGE_TTS_SETTINGS
+  tts: DEFAULT_VOICE_CONCIERGE_TTS_SETTINGS,
+  mcpServers: null
 }
 
 export const INITIAL_VOICE_CONCIERGE_STATE: VoiceConciergeState = {

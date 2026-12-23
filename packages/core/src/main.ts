@@ -1326,6 +1326,10 @@ voiceConcierge = new VoiceConciergeService({
   sessions: daemon,
   environment,
   credentials,
+  userMcp: (selected) => mcpServers
+    .forAgent('codex')
+    .filter((entry) => selected === null || selected.includes(entry.name))
+    .map((entry) => userMcpServer(paths.home, entry, false, { announce: true })),
   autoTerms: () => [
     ...projects.recent().map((p) => path.basename(p)).filter(Boolean),
     ...profiles.list().filter((p) => !p.archivedAt).map((p) => p.name),

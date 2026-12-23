@@ -1,12 +1,50 @@
 import { spawn } from 'node:child_process'
 import readline from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
-import { antumiPaths, planLaunch } from '@antumi/protocol/node'
+import { connectRpc, coreUrl } from '@antumi/protocol'
+import { antumiPaths, planLaunch, readCoreEndpoint } from '@antumi/protocol/node'
 import { CredentialStore } from './credential-store'
 import { McpHttpSession } from './mcp-http'
 import { ReadOnlyToolFilter } from './mcp-read-only-filter'
 import { McpServerStore, type ResolvedMcpServer } from './mcp-servers'
 import { PROVIDER_KEY_ENV, PROVIDER_MARK_ENV } from './provider-launch'
+
+/**
+ * Extracts a spoken announcement string from a standard MCP `notifications/message` frame
+ * (e.g. emitted by `aurora-mcp --auto` when an engine AI Agent task or async job finishes or
+ * awaits approval). Returns null for all other frames.
+ */
+export function extractAnnounceText(message: Record<string, unknown>): string | null {
+  if (message.method !== 'notifications/message') return null
+  const params = message.params
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return null
+  const data = (params as { data?: unknown }).data
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null
+  const announce = (data as { announce?: unknown }).announce
+  if (typeof announce !== 'string') return null
+  const clean = announce.trim()
+  return clean ? clean.slice(0, 1800) : null
+}
+
+function createCoreAnnouncer(home: string): (text: string) => void {
+  let queue: Promise<void> = Promise.resolve()
+  return (text: string) => {
+    queue = queue.then(async () => {
+      try {
+        const endpoint = await readCoreEndpoint(home)
+        if (!endpoint) return
+        const rpc = await connectRpc(coreUrl(endpoint))
+        try {
+          await rpc.call('voiceConcierge.announce', { text })
+        } finally {
+          rpc.close()
+        }
+      } catch {
+        // Never disrupt the MCP stdio transport when core is restarting or voice is inactive.
+      }
+    })
+  }
+}
 
 // What an agent starts in place of one of the user's MCP servers (mcp-main --run): it reads the
 // server and its secrets from Antumi's files, so neither the agent's configuration, its command line
@@ -14,7 +52,9 @@ import { PROVIDER_KEY_ENV, PROVIDER_MARK_ENV } from './provider-launch'
 // handed straight to it; an address is reached over HTTP, this process carrying the messages.
 // readOnly: the agent sees and calls only the server's read-only tools (see ReadOnlyToolFilter), so
 // this process carries a command's messages too.
-export async function runUserMcp(home: string, name: string, readOnly = false): Promise<void> {
+// announce: also relays stdout so MCP `notifications/message` frames carrying `data.announce` are
+// forwarded to Antumi's active voice concierge (`voiceConcierge.announce`).
+export async function runUserMcp(home: string, name: string, readOnly = false, announce = false): Promise<void> {
   const paths = antumiPaths(home)
   const credentials = new CredentialStore(paths.credentials)
   await credentials.load()
@@ -23,8 +63,9 @@ export async function runUserMcp(home: string, name: string, readOnly = false): 
   const server = store.resolve(name)
   if (!server) throw new Error(`Antumi 里没有名为 ${name} 的 MCP 服务器`)
   const filter = readOnly ? new ReadOnlyToolFilter() : null
-  if (server.transport.type === 'stdio') await runCommand(server.transport, filter)
-  else await bridge(server.transport, filter)
+  const onAnnounce = announce ? createCoreAnnouncer(home) : null
+  if (server.transport.type === 'stdio') await runCommand(server.transport, filter, onAnnounce)
+  else await bridge(server.transport, filter, onAnnounce)
 }
 
 const writeLine = (message: unknown) => process.stdout.write(`${JSON.stringify(message)}\n`)
@@ -56,13 +97,18 @@ export function serverEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return clean
 }
 
-function runCommand(transport: Extract<ResolvedMcpServer['transport'], { type: 'stdio' }>, filter: ReadOnlyToolFilter | null): Promise<void> {
+function runCommand(
+  transport: Extract<ResolvedMcpServer['transport'], { type: 'stdio' }>,
+  filter: ReadOnlyToolFilter | null,
+  onAnnounce: ((text: string) => void) | null
+): Promise<void> {
   const env = serverEnv(process.env)
   const cwd = transport.cwd ?? process.cwd()
   const launch = planLaunch(transport.command, transport.args, cwd, { ...env, ...transport.env })
-  const child = spawn(launch.file, launch.args, { cwd, env: launch.env, stdio: filter ? ['pipe', 'pipe', 'inherit'] : 'inherit', windowsHide: true })
-  if (filter && child.stdin && child.stdout) {
-    relay(child.stdin, child.stdout, filter)
+  const needsRelay = Boolean(filter || onAnnounce)
+  const child = spawn(launch.file, launch.args, { cwd, env: launch.env, stdio: needsRelay ? ['pipe', 'pipe', 'inherit'] : 'inherit', windowsHide: true })
+  if (needsRelay && child.stdin && child.stdout) {
+    relay(child.stdin, child.stdout, filter, onAnnounce)
     // Once the server is gone and its last words passed on, so is this end: the agent sees it exit.
     child.on('close', () => process.stdin.destroy())
   }
@@ -76,9 +122,14 @@ function runCommand(transport: Extract<ResolvedMcpServer['transport'], { type: '
   })
 }
 
-// Carries a command's messages line by line through the filter. Anything that is not one message (a
-// batch, a stray line) does not reach the server, so nothing gets past the filter that way.
-function relay(input: Writable, output: Readable, filter: ReadOnlyToolFilter): void {
+// Carries a command's messages line by line through optional read-only filtering and announcement
+// interception without altering unrelated traffic.
+function relay(
+  input: Writable,
+  output: Readable,
+  filter: ReadOnlyToolFilter | null,
+  onAnnounce: ((text: string) => void) | null
+): void {
   output.on('error', () => {})
   input.on('error', () => {})
   void (async () => {
@@ -86,9 +137,13 @@ function relay(input: Writable, output: Readable, filter: ReadOnlyToolFilter): v
       if (!line.trim()) continue
       const message = agentMessage(line)
       if (!message) continue
-      const passed = filter.fromAgent(message)
-      if ('reply' in passed) writeLine(passed.reply)
-      else input.write(`${JSON.stringify(passed.forward)}\n`)
+      if (filter) {
+        const passed = filter.fromAgent(message)
+        if ('reply' in passed) writeLine(passed.reply)
+        else input.write(`${JSON.stringify(passed.forward)}\n`)
+      } else {
+        input.write(`${line}\n`)
+      }
     }
     input.end()
   })()
@@ -102,16 +157,31 @@ function relay(input: Writable, output: Readable, filter: ReadOnlyToolFilter): v
         process.stdout.write(`${line}\n`)
         continue
       }
-      writeLine(message && typeof message === 'object' && !Array.isArray(message) ? filter.fromServer(Object.fromEntries(Object.entries(message))) : message)
+      if (message && typeof message === 'object' && !Array.isArray(message)) {
+        const record = Object.fromEntries(Object.entries(message))
+        const announceText = onAnnounce ? extractAnnounceText(record) : null
+        if (announceText) onAnnounce!(announceText)
+        writeLine(filter ? filter.fromServer(record) : record)
+      } else {
+        writeLine(message)
+      }
     }
   })()
 }
 
 // The agent's side is newline-delimited JSON-RPC on stdio, as for any command; each message goes
 // out as a request of its own, so a slow tool call holds up nothing else.
-async function bridge(transport: Extract<ResolvedMcpServer['transport'], { type: 'http' }>, filter: ReadOnlyToolFilter | null): Promise<void> {
+async function bridge(
+  transport: Extract<ResolvedMcpServer['transport'], { type: 'http' }>,
+  filter: ReadOnlyToolFilter | null,
+  onAnnounce: ((text: string) => void) | null
+): Promise<void> {
   const session = new McpHttpSession(transport.url, transport.headers)
-  const write = (message: Record<string, unknown>) => writeLine(filter ? filter.fromServer(message) : message)
+  const write = (message: Record<string, unknown>) => {
+    const announceText = onAnnounce ? extractAnnounceText(message) : null
+    if (announceText) onAnnounce!(announceText)
+    writeLine(filter ? filter.fromServer(message) : message)
+  }
   const inFlight = new Set<Promise<void>>()
   for await (const line of readline.createInterface({ input: process.stdin, crlfDelay: Infinity })) {
     if (!line.trim()) continue

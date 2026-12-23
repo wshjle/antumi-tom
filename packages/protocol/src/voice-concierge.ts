@@ -152,7 +152,9 @@ export const VoiceConciergeProfile = z.object({
   dictionary: z.array(VoiceConciergeDictionaryEntry),
   instructions: z.string().max(2000),
   defaultPermissionMode: ChatPermissionMode.catch('bypass').default('bypass'),
-  tts: VoiceConciergeTtsSettings.catch(DEFAULT_VOICE_CONCIERGE_TTS_SETTINGS).default(DEFAULT_VOICE_CONCIERGE_TTS_SETTINGS)
+  tts: VoiceConciergeTtsSettings.catch(DEFAULT_VOICE_CONCIERGE_TTS_SETTINGS).default(DEFAULT_VOICE_CONCIERGE_TTS_SETTINGS),
+  // null = auto-mount all enabled user MCP servers assigned to Codex; array = explicit allowlist.
+  mcpServers: z.array(z.string().min(1).max(64)).max(64).nullable().catch(null).default(null)
 })
 export type VoiceConciergeProfile = z.infer<typeof VoiceConciergeProfile>
 

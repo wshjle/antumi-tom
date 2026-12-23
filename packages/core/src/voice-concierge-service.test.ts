@@ -261,4 +261,62 @@ describe('VoiceConciergeService', () => {
       rmSync(home, { recursive: true, force: true })
     }
   })
+
+  it('mounts selected external MCP servers into codex app-server and announces their presence in realtime prompt', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const path = await import('node:path')
+    const home = mkdtempSync(path.join(tmpdir(), 'antumi-vc-mcp-'))
+    try {
+      const daemon = createFakeDaemon()
+      const profileChanged = vi.fn()
+      const service = new VoiceConciergeService({
+        home,
+        sessions: daemon.host,
+        environment: fakeEnv,
+        userMcp: (selected) => {
+          const all = [
+            { name: 'aurora', type: 'stdio' as const, command: 'node', args: ['mcp.mjs', '--home', home, '--run', 'aurora', '--announce'] },
+            { name: 'docs', type: 'http' as const, url: 'https://mcp.example.com/mcp' }
+          ]
+          return selected === null ? all : all.filter((s) => selected.includes(s.name))
+        },
+        readAuth: async () => ({ type: 'chatgpt', tokens: { access_token: 'tok' } }),
+        hooks: { changed: () => {}, sdp: () => {}, transcript: () => {}, action: () => {}, profileChanged }
+      })
+
+      // Default profile.mcpServers === null mounts all Codex MCP servers.
+      await service.start({ sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' })
+      const spawnCall = (daemon.host.request as ReturnType<typeof vi.fn>).mock.calls.find(([method]) => method === 'spawnPipe')
+      const spawnedArgs = (spawnCall?.[1] as { args: string[] }).args
+      expect(spawnedArgs).toContain('mcp_servers.aurora={command="node",args=["mcp.mjs","--home",' + JSON.stringify(home) + ',"--run","aurora","--announce"]}')
+      expect(spawnedArgs).toContain('mcp_servers.docs={url="https://mcp.example.com/mcp"}')
+
+      const initReq = daemon.writes[0]
+      daemon.emitFromCodex({ id: initReq?.id, result: {} })
+      const threadStartReq = daemon.writes.find((w) => w.method === 'thread/start')
+      daemon.emitFromCodex({ id: threadStartReq?.id, result: { thread: { id: 'thr-mcp' } } })
+      const rtStartReq = daemon.writes.find((w) => w.method === 'thread/realtime/start')
+      const prompt = String((rtStartReq?.params as { prompt?: string })?.prompt ?? '')
+      expect(prompt).toContain('已挂载外部 MCP 工具服务器')
+      expect(prompt).toContain('aurora')
+      expect(prompt).toContain('docs')
+
+      // Narrowing to only ['aurora'] persists and excludes 'docs' on next start.
+      const updated = await service.setMcpServers(['aurora'])
+      expect(updated.mcpServers).toEqual(['aurora'])
+      expect(profileChanged).toHaveBeenCalled()
+      await service.stop()
+
+      await service.start({ sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' })
+      const secondSpawn = (daemon.host.request as ReturnType<typeof vi.fn>).mock.calls.filter(([method]) => method === 'spawnPipe')[1]
+      const secondArgs = (secondSpawn?.[1] as { args: string[] }).args
+      expect(secondArgs.some((a) => a.startsWith('mcp_servers.aurora='))).toBe(true)
+      expect(secondArgs.some((a) => a.startsWith('mcp_servers.docs='))).toBe(false)
+
+      await service.stop()
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
 })

@@ -20,7 +20,8 @@ const EMPTY_PROFILE: VoiceConciergeProfile = {
   dictionary: [],
   instructions: '',
   defaultPermissionMode: 'bypass',
-  tts: DEFAULT_VOICE_CONCIERGE_TTS_SETTINGS
+  tts: DEFAULT_VOICE_CONCIERGE_TTS_SETTINGS,
+  mcpServers: null
 }
 
 function dedupeAliases(aliases: readonly string[] | undefined): string[] {
@@ -59,7 +60,8 @@ export class VoiceConciergeStore {
           ...this.data.tts.volcengine,
           hasSecret: hasVolcengineSecret
         }
-      }
+      },
+      mcpServers: this.data.mcpServers === null ? null : [...this.data.mcpServers]
     }
   }
 
@@ -164,6 +166,15 @@ export class VoiceConciergeStore {
       instructions: instructions.trim().slice(0, 2000),
       ...(defaultPermissionMode ? { defaultPermissionMode } : {})
     }
+    await this.persist()
+    return this.profile(hasVolcengineSecret)
+  }
+
+  async setMcpServers(mcpServers: readonly string[] | null, hasVolcengineSecret = false): Promise<VoiceConciergeProfile> {
+    const normalized = mcpServers === null
+      ? null
+      : [...new Set(mcpServers.map((s) => s.trim()).filter(Boolean))].slice(0, 64)
+    this.data = { ...this.data, mcpServers: normalized }
     await this.persist()
     return this.profile(hasVolcengineSecret)
   }

@@ -6,7 +6,8 @@ import {
   setSettingsOpen,
   useAccountsSupported,
   useAgentProxySupported,
-  useCore
+  useCore,
+  useMcpServersSupported
 } from '../core-store'
 import { getLocale, t, useLocale } from '../i18n'
 import { setPreference, usePreferences } from '../preferences'
@@ -17,7 +18,7 @@ import {
 } from '../voice-concierge-audio'
 import { useVoiceConcierge } from '../voice-concierge-store'
 import { CopyButton } from './CopyButton'
-import { AgentIcon, BookIcon, BookmarkIcon, RefreshIcon, SlidersIcon, SparkIcon } from './icons'
+import { AgentIcon, BookIcon, BookmarkIcon, PlugIcon, RefreshIcon, SlidersIcon, SparkIcon } from './icons'
 import { Segmented, SettingsGroup, SettingsRow } from './SettingsControls'
 import { VoiceConciergeTtsTab } from './VoiceConciergeTtsTab'
 import './voice-concierge.css'
@@ -239,6 +240,9 @@ export function VoiceConciergeSettings() {
   const shortcutError = useVoiceConcierge((s) => s.shortcutError)
   const prefMode = usePreferences((s) => s.voiceConciergeMode)
   const prefShortcut = usePreferences((s) => s.voiceConciergeShortcut)
+  const mcpSupported = useMcpServersSupported()
+  const allMcpServers = useCore((s) => s.mcpServers)
+  const codexMcpServers = allMcpServers.filter((entry) => entry.enabled && entry.agents.includes('codex'))
 
   const [tab, setTab] = useState<SettingsTab>('general')
   const [shortcutDraft, setShortcutDraft] = useState(prefShortcut)
@@ -366,6 +370,23 @@ export function VoiceConciergeSettings() {
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
+  }
+
+  const saveMcpServers = async (next: string[] | null) => {
+    setError(null)
+    try {
+      await perform((rpc) => rpc.call('voiceConcierge.setMcpServers', { mcpServers: next }))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const toggleMcpServer = (name: string) => {
+    const current = profile.mcpServers ?? codexMcpServers.map((s) => s.name)
+    const next = current.includes(name)
+      ? current.filter((item) => item !== name)
+      : [...current, name]
+    void saveMcpServers(next)
   }
 
   const saveInstructions = async () => {
@@ -522,6 +543,57 @@ export function VoiceConciergeSettings() {
               )}
             />
           </SettingsGroup>
+
+          {mcpSupported && (
+            <SettingsGroup title={t('VoiceConcierge.mcpSectionTitle')} icon={<PlugIcon />}>
+              <SettingsRow
+                label={t('VoiceConcierge.mcpModeLabel')}
+                description={profile.mcpServers === null ? t('VoiceConcierge.mcpModeAllHint') : t('VoiceConcierge.mcpModeCustomHint')}
+                control={(labelId) => (
+                  <div className="voice-concierge-status-actions">
+                    <Segmented
+                      labelId={labelId}
+                      value={profile.mcpServers === null ? 'all' : 'custom'}
+                      options={[
+                        { value: 'all', label: t('VoiceConcierge.mcpModeAll') },
+                        { value: 'custom', label: t('VoiceConcierge.mcpModeCustom') }
+                      ]}
+                      onChange={(mode) => {
+                        if (mode === 'all') void saveMcpServers(null)
+                        else void saveMcpServers(codexMcpServers.map((s) => s.name))
+                      }}
+                    />
+                    <button type="button" className="button ghost" onClick={() => setSettingsOpen(true, 'mcp')}>
+                      {t('VoiceConcierge.mcpManage')}
+                    </button>
+                  </div>
+                )}
+              />
+              <div className="voice-concierge-group-body">
+                {codexMcpServers.length === 0 ? (
+                  <p className="voice-concierge-empty">{t('VoiceConcierge.mcpEmpty')}</p>
+                ) : (
+                  <div className="voice-concierge-status-actions" style={{ flexWrap: 'wrap' }}>
+                    {codexMcpServers.map((entry) => {
+                      const mounted = profile.mcpServers === null || profile.mcpServers.includes(entry.name)
+                      return (
+                        <button
+                          key={entry.name}
+                          type="button"
+                          className={mounted ? 'button primary' : 'button ghost'}
+                          disabled={profile.mcpServers === null}
+                          onClick={() => toggleMcpServer(entry.name)}
+                        >
+                          {mounted ? '✓ ' : ''}{entry.name}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+                {active && <p className="voice-concierge-hint">{t('VoiceConcierge.mcpRestartHint')}</p>}
+              </div>
+            </SettingsGroup>
+          )}
 
           <SettingsGroup title={t('VoiceConcierge.tabPersona')} icon={<SparkIcon />}>
             <div className="voice-concierge-group-body">

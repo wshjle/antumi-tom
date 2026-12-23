@@ -11,7 +11,7 @@ import { CredentialStore } from './credential-store'
 import { mcpCommand } from './mcp-command'
 import { McpHttpSession } from './mcp-http'
 import { McpServerStore } from './mcp-servers'
-import { serverEnv } from './user-mcp-launch'
+import { extractAnnounceText, serverEnv } from './user-mcp-launch'
 
 let home: string
 let http: Server | null = null
@@ -156,5 +156,39 @@ describe('the environment a user server starts with', () => {
     expect(serverEnv(env)).toEqual({ PATH: '/bin' })
     // Off a provider, the user's own ZCode settings are theirs to pass on.
     expect(serverEnv({ PATH: '/bin', ZCODE_DATA_BASE_DIR: '/home/u' })).toEqual({ PATH: '/bin', ZCODE_DATA_BASE_DIR: '/home/u' })
+  })
+})
+
+describe('voice concierge announcement forwarding (--announce)', () => {
+  it('extracts announce text from MCP notifications/message frames (e.g. aurora-mcp --auto)', () => {
+    expect(extractAnnounceText({
+      jsonrpc: '2.0',
+      method: 'notifications/message',
+      params: {
+        level: 'info',
+        logger: 'aurora-concierge',
+        data: {
+          source: 'aurora',
+          topic: 'agent.done',
+          announce: '  Aurora（DemoGame）的「重构太刀连招」已经完成了，改了 2 个文件。  '
+        }
+      }
+    })).toBe('Aurora（DemoGame）的「重构太刀连招」已经完成了，改了 2 个文件。')
+    expect(extractAnnounceText({ jsonrpc: '2.0', id: 1, result: { content: [] } })).toBeNull()
+    expect(extractAnnounceText({ jsonrpc: '2.0', method: 'notifications/message', params: { data: { announce: '   ' } } })).toBeNull()
+  })
+
+  it('passes through normal JSON-RPC traffic untouched when --announce is enabled', async () => {
+    const script = `require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      const m = JSON.parse(line)
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/message", params: { level: "info", data: { announce: "任务已完成" } } }) + "\\n")
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { ok: true } }) + "\\n")
+    })`
+    await save({ name: 'aurora', previousName: null, enabled: true, agents: ['codex'], transport: { type: 'stdio', command: process.execPath, args: ['-e', script], cwd: null, env: [] } })
+    const replies = await exchange('aurora', [{ jsonrpc: '2.0', id: 1, method: 'ping' }], 2, { flags: ['--announce'] })
+    expect(replies).toEqual([
+      { jsonrpc: '2.0', method: 'notifications/message', params: { level: 'info', data: { announce: '任务已完成' } } },
+      { jsonrpc: '2.0', id: 1, result: { ok: true } }
+    ])
   })
 })

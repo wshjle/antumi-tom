@@ -286,6 +286,7 @@ export const rpcMethods = {
   'voiceConcierge.saveDictionaryEntry': { params: z.object({ id: z.string().min(1).optional(), term: z.string().trim().min(1).max(120), aliases: z.array(z.string().trim().min(1).max(80)).max(20).optional(), note: z.string().trim().max(200).optional() }), result: VoiceConciergeDictionaryEntry },
   'voiceConcierge.removeDictionaryEntry': { params: z.object({ id: z.string().min(1) }), result: Ok },
   'voiceConcierge.setInstructions': { params: z.object({ instructions: z.string().max(2000), defaultPermissionMode: ChatPermissionMode.optional() }), result: VoiceConciergeProfile },
+  'voiceConcierge.setMcpServers': { params: z.object({ mcpServers: z.array(z.string().min(1).max(64)).max(64).nullable() }), result: VoiceConciergeProfile },
   'voiceConcierge.setTtsSettings': { params: VoiceConciergeTtsSettingsInput, result: VoiceConciergeProfile },
   'voiceConcierge.codexVoices': { params: z.object({}), result: z.object({ selected: z.string().nullable(), voices: z.array(CodexVoiceOption) }) },
   'voiceConcierge.setCodexVoice': { params: z.object({ voice: z.string().trim().min(1).max(128) }), result: z.object({ selected: z.string() }) },

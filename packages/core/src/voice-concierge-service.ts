@@ -25,6 +25,7 @@ import {
   type VolcengineAuthMode
 } from '@antumi/protocol'
 import { createLineDecoder, type DaemonEvent } from '@antumi/protocol/node'
+import type { AgentMcpServer } from './agent-command'
 import { readCodexAuth } from './agents/codex/codex-auth'
 import { applyActiveAgentProxy } from './agent-proxy'
 import type { CredentialStore } from './credential-store'
@@ -58,11 +59,17 @@ const DEFAULT_CONCIERGE_PROMPT = [
   '3. 收到系统推送的后台事件（某任务完成、报错或有会话等待审批/提问）时，立刻用简短口语告诉用户是哪件事、哪个 Agent、需要做什么。',
   '4. 只有当用户明确口头说出同意、批准、拒绝或回答内容时，才调用 concierge_respond_request 提交审批或回答；拿不准对象时先简短确认一句。',
   '5. 当用户表达长期习惯、默认偏好、项目简称时，主动调用 concierge_memory_save 记住；用户纠正某个专有名词或项目名读音/听写错误时，调用 concierge_dictionary_save 记入语音词典；用户要求忘掉某条偏好时，调用 concierge_memory_forget。',
-  '6. 你只负责全局调度与汇报，不直接修改用户代码。'
+  '6. 你负责全局调度、汇报以及直接调用已挂载的外部软件/引擎 MCP 工具（如 Aurora 引擎的前后台控窗、查资产、调领域工具、跑构建、或在引擎内直接创建/审批/合入 AI Agent 任务），不直接用终端手改用户源码；复杂开发任务优先派给外部 Agent 或引擎内置 AI 会话桌面。'
 ].join('\n')
 
 const tomlTable = (values: Record<string, string>) =>
   `{${Object.entries(values).map(([key, value]) => `${JSON.stringify(key)}=${JSON.stringify(value)}`).join(',')}}`
+
+function codexMcpServerTable(server: AgentMcpServer): string {
+  return server.type === 'stdio'
+    ? `{command=${JSON.stringify(server.command)},args=${JSON.stringify(server.args)}${server.env ? `,env=${tomlTable(server.env)}` : ''}}`
+    : `{url=${JSON.stringify(server.url)}}`
+}
 
 const shorten = (text: string, max = 60): string => {
   const clean = text.replace(/\s+/g, ' ').trim()
@@ -86,6 +93,8 @@ export type VoiceConciergeDeps = {
   credentials?: CredentialStore
   store?: VoiceConciergeStore
   autoTerms?: () => readonly string[]
+  /** Resolves external user MCP servers to mount into the concierge Codex app-server. */
+  userMcp?: (selected: readonly string[] | null) => readonly AgentMcpServer[]
   readAuth?: () => ReturnType<typeof readCodexAuth>
   hooks: VoiceConciergeHooks
 }
@@ -134,6 +143,7 @@ export class VoiceConciergeService {
   private readonly seenEvents = new Set<string>()
   private readonly announceQueue: string[] = []
   private announceTimer: ReturnType<typeof setTimeout> | null = null
+  private mountedMcpNames: string[] = []
   private generation = 0
   private activeTtsEngine: 'codex' | 'volcengine' = 'codex'
   private readonly sentenceChunker = new SentenceChunker()
@@ -184,6 +194,12 @@ export class VoiceConciergeService {
   async setInstructions(instructions: string, defaultPermissionMode?: ChatPermissionMode): Promise<VoiceConciergeProfile> {
     const next = await this.store.setInstructions(instructions, defaultPermissionMode, Boolean(this.volcengineSecret()))
     this.notifyProfileUpdated(next.instructions ? `用户更新了管家补充人设与指令：\n${next.instructions}` : '用户清空了补充人设指令，请恢复默认干练管家风格。')
+    return next
+  }
+
+  async setMcpServers(mcpServers: readonly string[] | null): Promise<VoiceConciergeProfile> {
+    const next = await this.store.setMcpServers(mcpServers, Boolean(this.volcengineSecret()))
+    this.deps.hooks.profileChanged?.(next)
     return next
   }
 
@@ -324,11 +340,14 @@ export class VoiceConciergeService {
     this.emitChanged()
 
     const mcp = mcpCommand('--home', this.deps.home, '--tool-set', 'concierge')
+    const extraMcp = this.deps.userMcp?.(this.store.profile().mcpServers) ?? []
+    this.mountedMcpNames = extraMcp.map((server) => server.name)
     const args = [
       'app-server',
       '-c', `mcp_servers.${RESERVED_MCP_SERVER_NAME}.command=${JSON.stringify(mcp.command)}`,
       '-c', `mcp_servers.${RESERVED_MCP_SERVER_NAME}.args=${JSON.stringify(mcp.args)}`,
       ...(mcp.env ? ['-c', `mcp_servers.${RESERVED_MCP_SERVER_NAME}.env=${tomlTable(mcp.env)}`] : []),
+      ...extraMcp.flatMap((server) => ['-c', `mcp_servers.${server.name}=${codexMcpServerTable(server)}`]),
       ...HIDDEN_CODEX_BROWSERS,
       ...NO_CODEX_MEMORIES
     ]
@@ -913,6 +932,15 @@ export class VoiceConciergeService {
   private buildPrompt(): string {
     const profile = this.store.profile()
     const sections: string[] = [DEFAULT_CONCIERGE_PROMPT]
+
+    if (this.mountedMcpNames.length > 0) {
+      sections.push([
+        `【已挂载外部 MCP 工具服务器】`,
+        `当前语音总指挥已直接挂载以下外部 MCP：${this.mountedMcpNames.join('、')}。`,
+        '用户要求操控对应外部应用或游戏引擎（例如 Aurora Studio 的前后台窗口/排布、场景/UI/战斗等 158+ 领域工具、引擎 CLI、异步构建/烘焙、或在 Aurora 内直接创建/查看/审批/合入 AI Agent 任务）时，直接调用其 MCP 工具执行。',
+        '短平快操作直接调用工具完成；复杂多步开发任务优先在目标引擎内创建独立 AI Agent 会话桌面任务；涉及审批、合入或删除前先向用户口头确认。'
+      ].join('\n'))
+    }
 
     const extraInstructions = [profile.instructions, this.pendingInstructions].filter(Boolean).join('\n')
     if (extraInstructions) {
