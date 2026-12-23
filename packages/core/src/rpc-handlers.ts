@@ -735,7 +735,7 @@ export function createRpcHandlers(
     'voiceConcierge.clearMemories': async () => { await conciergeService().clearMemories(); return OK },
     'voiceConcierge.saveDictionaryEntry': (params) => conciergeService().saveDictionaryEntry(params),
     'voiceConcierge.removeDictionaryEntry': async ({ id }) => { await conciergeService().removeDictionaryEntry(id); return OK },
-    'voiceConcierge.setInstructions': ({ instructions }) => conciergeService().setInstructions(instructions),
+    'voiceConcierge.setInstructions': ({ instructions, defaultPermissionMode }) => conciergeService().setInstructions(instructions, defaultPermissionMode),
     'system.hello': ({ client, reads }, connection) => {
       connection.reads = new Set(reads ?? [])
       if (client?.kind === 'mobile') mobileService().authorize(connection, client.deviceId)

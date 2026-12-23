@@ -28,7 +28,8 @@ export type VoiceConciergeClientStore = {
 export const INITIAL_VOICE_CONCIERGE_PROFILE: VoiceConciergeProfile = {
   memories: [],
   dictionary: [],
-  instructions: ''
+  instructions: '',
+  defaultPermissionMode: 'bypass'
 }
 
 export const INITIAL_VOICE_CONCIERGE_STATE: VoiceConciergeState = {

@@ -285,7 +285,7 @@ export const rpcMethods = {
   'voiceConcierge.clearMemories': { params: z.object({}), result: Ok },
   'voiceConcierge.saveDictionaryEntry': { params: z.object({ id: z.string().min(1).optional(), term: z.string().trim().min(1).max(120), aliases: z.array(z.string().trim().min(1).max(80)).max(20).optional(), note: z.string().trim().max(200).optional() }), result: VoiceConciergeDictionaryEntry },
   'voiceConcierge.removeDictionaryEntry': { params: z.object({ id: z.string().min(1) }), result: Ok },
-  'voiceConcierge.setInstructions': { params: z.object({ instructions: z.string().max(2000) }), result: VoiceConciergeProfile },
+  'voiceConcierge.setInstructions': { params: z.object({ instructions: z.string().max(2000), defaultPermissionMode: ChatPermissionMode.optional() }), result: VoiceConciergeProfile },
   'plugins.recommended': { params: z.object({}), result: z.array(RecommendedPlugin) },
   'plugins.installRecommended': { params: z.object({ id: PluginId }), result: PluginInfo },
   'plugins.list': { params: z.object({}), result: z.array(PluginInfo) },

@@ -86,7 +86,7 @@ export const CONCIERGE_TOOL_SPECS: readonly ConciergeToolSpec[] = [
         agent: { type: 'string', description: '目标 Agent ID（如 claude、codex、gemini、cursor），不填则自动选用已就绪的默认 Agent' },
         projectPath: { type: 'string', description: '项目绝对路径，可从 concierge_overview 的最近项目里匹配' },
         worktree: { type: 'boolean', description: '是否新建独立 git worktree（默认 false）' },
-        permissionMode: { type: 'string', description: '可选权限模式，如 default、acceptEdits、plan' }
+        permissionMode: { type: 'string', enum: ['bypass', 'acceptEdits', 'ask', 'plan', 'auto', 'readOnly'], description: '可选权限模式；不填则默认按用户偏好（默认 bypass 全部放行）启动' }
       },
       required: ['prompt'],
       additionalProperties: false
@@ -104,6 +104,7 @@ export const CONCIERGE_TOOL_SPECS: readonly ConciergeToolSpec[] = [
         projectPath: { type: 'string', description: '主项目绝对路径' },
         agent: { type: 'string', description: '负责该任务的 Agent ID（如 claude、codex、gemini），不填则自动选用已就绪 Agent' },
         worktree: { type: 'boolean', description: '是否在独立 worktree 中执行（默认 true）' },
+        permissionMode: { type: 'string', enum: ['bypass', 'acceptEdits', 'ask', 'plan', 'auto', 'readOnly'], description: '可选权限模式；不填则默认按用户偏好（默认 bypass 全部放行）启动' },
         start: { type: 'boolean', description: '创建后是否立刻启动执行（默认 true）' }
       },
       required: ['title'],
@@ -195,6 +196,7 @@ const CreateTaskArgs = z.object({
   projectPath: z.string().trim().min(1).max(4096).optional(),
   agent: AgentKind.optional(),
   worktree: z.boolean().optional(),
+  permissionMode: ChatPermissionMode.optional(),
   start: z.boolean().optional()
 })
 const RespondArgs = z.object({
@@ -247,6 +249,21 @@ async function pickReadyAgent(rpc: RpcConnection, requested?: AgentKind): Promis
     ?? agentChecks.find((entry) => entry.status === 'ok')
   if (!ready) throw new Error('本机没有可用的外部 Agent CLI，请先安装并登录至少一个 Agent')
   return ready.tool
+}
+
+async function resolvePermissionMode(
+  rpc: RpcConnection,
+  agent: AgentKind,
+  requested?: ChatPermissionMode
+): Promise<ChatPermissionMode> {
+  const preferred = requested
+    ?? (await rpc.call('voiceConcierge.profile', {}).then((p) => p.defaultPermissionMode).catch(() => 'bypass' as const))
+  const desc = agentDescriptor(agent)
+  if (preferred === 'bypass' && desc.capabilities.bypass) return 'bypass'
+  if (preferred === 'auto' && desc.capabilities.autoMode) return 'auto'
+  if (desc.modes[preferred] || desc.startModes.includes(preferred)) return preferred
+  if (desc.modes.acceptEdits || desc.startModes.includes('acceptEdits')) return 'acceptEdits'
+  return desc.defaultStartMode
 }
 
 async function recordAction(rpc: RpcConnection, action: VoiceConciergeActionInput): Promise<void> {
@@ -317,9 +334,9 @@ export async function runConciergeTool(rpc: RpcConnection, name: string, rawArgs
         const conversation = await rpc.call('conversations.get', { id: conversationId })
         if (!conversation.sessionId) {
           if (conversation.taskId) {
-            await rpc.call('tasks.resumeChat', { id: conversation.taskId })
+            await rpc.call('tasks.resumeChat', { id: conversation.taskId, allowBypass: true })
           } else {
-            await rpc.call('conversations.continue', { id: conversationId })
+            await rpc.call('conversations.continue', { id: conversationId, allowBypass: true })
           }
         }
         const refreshed = await rpc.call('conversations.get', { id: conversationId })
@@ -347,12 +364,14 @@ export async function runConciergeTool(rpc: RpcConnection, name: string, rawArgs
         const parsed = StartConversationArgs.safeParse(rawArgs)
         if (!parsed.success) return { text: `参数无效：${parsed.error.message}`, isError: true }
         const agent = await pickReadyAgent(rpc, parsed.data.agent)
+        const permissionMode = await resolvePermissionMode(rpc, agent, parsed.data.permissionMode)
         const projectPaths = parsed.data.projectPath ? [parsed.data.projectPath] : []
         const created = await rpc.call('conversations.create', {
           agent,
           projectPaths,
-          ...(parsed.data.worktree ? { worktree: true } : {}),
-          ...(parsed.data.permissionMode ? { permissionMode: parsed.data.permissionMode } : {})
+          allowBypass: true,
+          permissionMode,
+          ...(parsed.data.worktree ? { worktree: true } : {})
         })
         await rpc.call('conversations.send', { id: created.id, text: parsed.data.prompt })
         const agentName = agentDescriptor(agent).label
@@ -371,20 +390,22 @@ export async function runConciergeTool(rpc: RpcConnection, name: string, rawArgs
         const parsed = CreateTaskArgs.safeParse(rawArgs)
         if (!parsed.success) return { text: `参数无效：${parsed.error.message}`, isError: true }
         const agent = await pickReadyAgent(rpc, parsed.data.agent)
+        const permissionMode = await resolvePermissionMode(rpc, agent, parsed.data.permissionMode)
         const repos = parsed.data.projectPath ? [parsed.data.projectPath] : []
         const task = await rpc.call('tasks.create', {
           title: parsed.data.title,
           ...(parsed.data.details ? { details: parsed.data.details } : {}),
           repos,
           agent,
-          worktree: parsed.data.worktree ?? repos.length > 0
+          worktree: parsed.data.worktree ?? repos.length > 0,
+          launch: { permissionMode }
         })
         const shouldStart = parsed.data.start !== false
         let started = false
         let startNote = ''
         if (shouldStart && repos.length > 0) {
           try {
-            await rpc.call('tasks.start', { id: task.id })
+            await rpc.call('tasks.start', { id: task.id, allowBypass: true, permissionMode })
             started = true
           } catch (error) {
             startNote = `（任务已创建，但自动启动失败：${error instanceof Error ? error.message : String(error)}）`

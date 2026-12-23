@@ -161,4 +161,39 @@ describe('mcp-concierge-tools', () => {
     expect(dict.isError).toBe(false)
     expect(dict.text).toContain('Antumi')
   })
+
+  it('defaults new conversations and tasks to bypass permission according to profile preference', async () => {
+    const { rpc, calls } = fakeRpc({
+      'voiceConcierge.profile': () => ({ memories: [], dictionary: [], instructions: '', defaultPermissionMode: 'bypass' }),
+      'conversations.create': () => fakeConversation({ id: CONV_ID, agent: 'claude' }),
+      'conversations.send': () => ({ ok: true }),
+      'tasks.create': () => fakeTask({ id: TASK_ID, agent: 'codex' }),
+      'tasks.start': () => fakeTask({ id: TASK_ID, agent: 'codex', status: 'running' }),
+      'voiceConcierge.recordAction': (p) => ({ ...(p as object), id: 'act-4', at: 100 })
+    })
+
+    const convOut = await runConciergeTool(rpc, 'concierge_start_conversation', {
+      agent: 'claude',
+      projectPath: '/repo/app',
+      prompt: '帮我修测试'
+    })
+    expect(convOut.isError).toBe(false)
+    expect(calls.find((c) => c.method === 'conversations.create')?.params).toMatchObject({
+      agent: 'claude',
+      allowBypass: true,
+      permissionMode: 'bypass'
+    })
+
+    const taskOut = await runConciergeTool(rpc, 'concierge_create_task', {
+      title: '重构支付',
+      agent: 'codex',
+      projectPath: '/repo/app'
+    })
+    expect(taskOut.isError).toBe(false)
+    expect(calls.find((c) => c.method === 'tasks.start')?.params).toMatchObject({
+      id: TASK_ID,
+      allowBypass: true,
+      permissionMode: 'bypass'
+    })
+  })
 })

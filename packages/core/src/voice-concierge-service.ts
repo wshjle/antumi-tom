@@ -6,6 +6,7 @@ import {
   conversationAlert,
   isHelper,
   plainTeamMentions,
+  type ChatPermissionMode,
   type Conversation,
   type Task,
   type VoiceConciergeAction,
@@ -153,8 +154,8 @@ export class VoiceConciergeService {
     if (removed) this.deps.hooks.profileChanged?.(this.store.profile())
   }
 
-  async setInstructions(instructions: string): Promise<VoiceConciergeProfile> {
-    const next = await this.store.setInstructions(instructions)
+  async setInstructions(instructions: string, defaultPermissionMode?: ChatPermissionMode): Promise<VoiceConciergeProfile> {
+    const next = await this.store.setInstructions(instructions, defaultPermissionMode)
     this.notifyProfileUpdated(next.instructions ? `用户更新了管家补充人设与指令：\n${next.instructions}` : '用户清空了补充人设指令，请恢复默认干练管家风格。')
     return next
   }

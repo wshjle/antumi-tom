@@ -6,6 +6,7 @@ import {
   MAX_VOICE_CONCIERGE_DICTIONARY,
   MAX_VOICE_CONCIERGE_MEMORIES,
   VoiceConciergeProfile,
+  type ChatPermissionMode,
   type VoiceConciergeDictionaryEntry,
   type VoiceConciergeMemory
 } from '@antumi/protocol'
@@ -14,7 +15,8 @@ import { Rejection } from './rejection'
 const EMPTY_PROFILE: VoiceConciergeProfile = {
   memories: [],
   dictionary: [],
-  instructions: ''
+  instructions: '',
+  defaultPermissionMode: 'bypass'
 }
 
 function dedupeAliases(aliases: readonly string[] | undefined): string[] {
@@ -45,7 +47,8 @@ export class VoiceConciergeStore {
     return {
       memories: this.data.memories.map((m) => ({ ...m })),
       dictionary: this.data.dictionary.map((d) => ({ ...d, aliases: [...d.aliases] })),
-      instructions: this.data.instructions
+      instructions: this.data.instructions,
+      defaultPermissionMode: this.data.defaultPermissionMode
     }
   }
 
@@ -144,8 +147,12 @@ export class VoiceConciergeStore {
     return true
   }
 
-  async setInstructions(instructions: string): Promise<VoiceConciergeProfile> {
-    this.data = { ...this.data, instructions: instructions.trim().slice(0, 2000) }
+  async setInstructions(instructions: string, defaultPermissionMode?: ChatPermissionMode): Promise<VoiceConciergeProfile> {
+    this.data = {
+      ...this.data,
+      instructions: instructions.trim().slice(0, 2000),
+      ...(defaultPermissionMode ? { defaultPermissionMode } : {})
+    }
     await this.persist()
     return this.profile()
   }

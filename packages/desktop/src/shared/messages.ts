@@ -14900,5 +14900,10 @@ export const MESSAGES = {
   "VoiceConcierge.personaPlaceholder": {"zh": "如：叫我老板，风格干练幽默，后台任务完成后直接说改了什么和是否需要验收。", "en": "e.g. Keep responses crisp and concise, summarize key changes when a task finishes."},
   "VoiceConcierge.save": {"zh": "保存", "en": "Save"},
   "VoiceConcierge.saved": {"zh": "已保存", "en": "Saved"},
-  "VoiceConcierge.delete": {"zh": "删除", "en": "Delete"}
+  "VoiceConcierge.delete": {"zh": "删除", "en": "Delete"},
+  "VoiceConcierge.defaultPermissionLabel": {"zh": "派活默认权限", "en": "Default dispatch permission"},
+  "VoiceConcierge.permBypass": {"zh": "全部放行（推荐）", "en": "Bypass all permissions (recommended)"},
+  "VoiceConcierge.permAcceptEdits": {"zh": "自动接受编辑", "en": "Accept edits"},
+  "VoiceConcierge.permAsk": {"zh": "逐项确认", "en": "Ask each time"},
+  "VoiceConcierge.permPlan": {"zh": "仅规划", "en": "Plan only"}
 } as const

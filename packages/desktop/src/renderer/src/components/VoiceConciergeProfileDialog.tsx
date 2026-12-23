@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { ChatPermissionMode } from '@antumi/protocol'
 import { useOccludesBrowser } from '../browser-occlusion'
 import { perform } from '../core-store'
 import { t, useLocale } from '../i18n'
@@ -21,6 +22,7 @@ export function VoiceConciergeProfileDialog({ onClose }: { onClose(): void }) {
   const [aliasesDraft, setAliasesDraft] = useState('')
   const [noteDraft, setNoteDraft] = useState('')
   const [instructionsDraft, setInstructionsDraft] = useState(profile.instructions)
+  const [defaultPermissionMode, setDefaultPermissionMode] = useState<ChatPermissionMode>(profile.defaultPermissionMode)
   const [savedNotice, setSavedNotice] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -32,6 +34,7 @@ export function VoiceConciergeProfileDialog({ onClose }: { onClose(): void }) {
       if (fresh) {
         useVoiceConcierge.getState().applyProfile(fresh)
         setInstructionsDraft(fresh.instructions)
+        setDefaultPermissionMode(fresh.defaultPermissionMode)
       }
     })
     return () => el?.close()
@@ -39,7 +42,8 @@ export function VoiceConciergeProfileDialog({ onClose }: { onClose(): void }) {
 
   useEffect(() => {
     setInstructionsDraft(profile.instructions)
-  }, [profile.instructions])
+    setDefaultPermissionMode(profile.defaultPermissionMode)
+  }, [profile.instructions, profile.defaultPermissionMode])
 
   const addMemory = async () => {
     const text = memoryDraft.trim()
@@ -119,7 +123,10 @@ export function VoiceConciergeProfileDialog({ onClose }: { onClose(): void }) {
     setBusy(true)
     setError(null)
     try {
-      const updated = await perform((rpc) => rpc.call('voiceConcierge.setInstructions', { instructions: instructionsDraft }))
+      const updated = await perform((rpc) => rpc.call('voiceConcierge.setInstructions', {
+        instructions: instructionsDraft,
+        defaultPermissionMode
+      }))
       if (updated) {
         setSavedNotice(true)
         setTimeout(() => setSavedNotice(false), 1800)
@@ -274,6 +281,22 @@ export function VoiceConciergeProfileDialog({ onClose }: { onClose(): void }) {
 
         {tab === 'persona' && (
           <div className="voice-concierge-pane">
+            <label className="voice-concierge-form-row" style={{ alignItems: 'center' }}>
+              <span className="voice-concierge-shortcut-label">{t('VoiceConcierge.defaultPermissionLabel')}</span>
+              <select
+                className="voice-concierge-field"
+                value={defaultPermissionMode}
+                onChange={(e) => {
+                  const parsed = ChatPermissionMode.safeParse(e.target.value)
+                  if (parsed.success) setDefaultPermissionMode(parsed.data)
+                }}
+              >
+                <option value="bypass">{t('VoiceConcierge.permBypass')}</option>
+                <option value="acceptEdits">{t('VoiceConcierge.permAcceptEdits')}</option>
+                <option value="ask">{t('VoiceConcierge.permAsk')}</option>
+                <option value="plan">{t('VoiceConcierge.permPlan')}</option>
+              </select>
+            </label>
             <p className="voice-concierge-pane-hint">{t('VoiceConcierge.personaHint')}</p>
             <textarea
               className="voice-concierge-textarea"

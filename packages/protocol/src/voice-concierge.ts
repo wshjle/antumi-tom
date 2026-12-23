@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ChatPermissionMode } from './chat'
 
 export const VoiceConciergeMode = z.enum(['continuous', 'push-to-talk'])
 export type VoiceConciergeMode = z.infer<typeof VoiceConciergeMode>
@@ -63,7 +64,8 @@ export type VoiceConciergeDictionaryEntry = z.infer<typeof VoiceConciergeDiction
 export const VoiceConciergeProfile = z.object({
   memories: z.array(VoiceConciergeMemory),
   dictionary: z.array(VoiceConciergeDictionaryEntry),
-  instructions: z.string().max(2000)
+  instructions: z.string().max(2000),
+  defaultPermissionMode: ChatPermissionMode.catch('bypass').default('bypass')
 })
 export type VoiceConciergeProfile = z.infer<typeof VoiceConciergeProfile>
 
