@@ -181,4 +181,46 @@ describe('VoiceConciergeService', () => {
       rmSync(home, { recursive: true, force: true })
     }
   })
+
+  it('keeps realtime v3 outputModality=audio when Volcengine TTS is active', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const path = await import('node:path')
+    const { CredentialStore } = await import('./credential-store')
+    const home = mkdtempSync(path.join(tmpdir(), 'antumi-vc-volc-'))
+    try {
+      const daemon = createFakeDaemon()
+      const credentials = new CredentialStore(home)
+      const service = new VoiceConciergeService({
+        home,
+        sessions: daemon.host,
+        environment: fakeEnv,
+        credentials,
+        readAuth: async () => ({ type: 'chatgpt', tokens: { access_token: 'tok' } }),
+        hooks: { changed: () => {}, sdp: () => {}, transcript: () => {}, action: () => {} }
+      })
+
+      await service.setTtsSettings({
+        engine: 'volcengine',
+        volcengine: { secret: 'volc-test-key' }
+      })
+
+      await service.start({ sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' })
+      const initReq = daemon.writes[0]
+      daemon.emitFromCodex({ id: initReq?.id, result: {} })
+      const threadStartReq = daemon.writes.find((w) => w.method === 'thread/start')
+      daemon.emitFromCodex({ id: threadStartReq?.id, result: { thread: { id: 'thr-volc' } } })
+
+      const rtStartReq = daemon.writes.find((w) => w.method === 'thread/realtime/start')
+      expect(rtStartReq?.params).toMatchObject({
+        threadId: 'thr-volc',
+        outputModality: 'audio',
+        version: 'v3'
+      })
+
+      await service.stop()
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
 })

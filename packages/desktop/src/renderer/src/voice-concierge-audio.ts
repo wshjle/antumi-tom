@@ -128,6 +128,18 @@ function clearPttTimer(): void {
   }
 }
 
+function shouldMuteCodexRemoteAudio(): boolean {
+  const tts = useVoiceConcierge.getState().profile.tts
+  return tts.engine === 'volcengine' && tts.volcengine.hasSecret
+}
+
+function syncRemoteAudioMute(): void {
+  if (!remoteAudio) return
+  const muted = shouldMuteCodexRemoteAudio()
+  remoteAudio.muted = muted
+  remoteAudio.volume = muted ? 0 : 1
+}
+
 function setLocalTrackEnabled(enabled: boolean): void {
   if (!localStream) return
   for (const track of localStream.getAudioTracks()) {
@@ -278,9 +290,11 @@ export async function startVoiceConcierge(options?: { mode?: VoiceConciergeMode;
     audioEl.style.display = 'none'
     document.body.appendChild(audioEl)
     remoteAudio = audioEl
+    syncRemoteAudioMute()
     peer.ontrack = (event) => {
       if (remoteAudio && event.streams[0]) {
         remoteAudio.srcObject = event.streams[0]
+        syncRemoteAudioMute()
         void remoteAudio.play().catch(() => {})
       }
     }
@@ -479,6 +493,10 @@ export function startVoiceConciergeHost(): () => void {
     }
     if (next.state.muted !== prev.state.muted) {
       setLocalTrackEnabled(!next.state.muted)
+    }
+    if (next.profile.tts !== prev.profile.tts) {
+      syncRemoteAudioMute()
+      if (!shouldMuteCodexRemoteAudio()) clearTtsPlayback()
     }
   })
 

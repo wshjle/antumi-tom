@@ -192,6 +192,13 @@ export class VoiceConciergeService {
       })
     }
     const next = await this.store.setTtsSettings(input, Boolean(this.volcengineSecret()))
+    const nextEngine: 'codex' | 'volcengine' = next.tts.engine === 'volcengine' && next.tts.volcengine.hasSecret
+      ? 'volcengine'
+      : 'codex'
+    if (nextEngine !== this.activeTtsEngine) {
+      this.activeTtsEngine = nextEngine
+      if (nextEngine !== 'volcengine') this.cancelTts('engine-switched')
+    }
     this.deps.hooks.profileChanged?.(next)
     return next
   }
@@ -579,10 +586,12 @@ export class VoiceConciergeService {
       this.activeTtsEngine = currentProfile.tts.engine === 'volcengine' && currentProfile.tts.volcengine.hasSecret
         ? 'volcengine'
         : 'codex'
-      const outputModality = this.activeTtsEngine === 'volcengine' ? 'text' : 'audio'
+      // ChatGPT AVAS WebRTC requires realtime v3, and v3 rejects outputModality='text'.
+      // Keep outputModality='audio'; when external TTS (Volcengine) is active, the desktop
+      // mutes the WebRTC remote audio element and speaks transcript deltas via Volcengine.
       this.realtimeStartRpcId = this.sendRpc('thread/realtime/start', {
         threadId,
-        outputModality,
+        outputModality: 'audio',
         version: 'v3',
         transport: { type: 'webrtc', sdp },
         prompt
