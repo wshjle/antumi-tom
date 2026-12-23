@@ -196,6 +196,7 @@ export function VoiceConciergeProfileDialog({ onClose }: { onClose(): void }) {
 
         {error && <p className="voice-concierge-error">{error}</p>}
 
+        <div className="voice-concierge-dialog-scroll">
         {tab === 'voice' && (
           <VoiceConciergeTtsTab profile={profile} onError={setError} />
         )}
@@ -327,6 +328,7 @@ export function VoiceConciergeProfileDialog({ onClose }: { onClose(): void }) {
             </div>
           </div>
         )}
+        </div>
       </div>
     </dialog>
   )

@@ -57,13 +57,19 @@ export function VoiceConciergeButton() {
     setOpen(false)
   }
 
+  const tooltipText = starting
+    ? `${t('VoiceConcierge.label')} · ${t('VoiceConcierge.starting')}`
+    : !active
+      ? t('VoiceConcierge.tooltip')
+      : `${t('VoiceConcierge.label')} · ${statusText}`
+
   return (
-    <span className="menu-anchor voice-concierge-wrap">
+    <span className="menu-anchor voice-concierge-anchor">
       {active && activeMode === 'push-to-talk' && (
         <button
           type="button"
           className="voice-concierge-ptt-btn"
-          data-live={liveMic || undefined}
+          data-live={liveMic ? 'true' : undefined}
           onPointerDown={(e) => { e.preventDefault(); beginPushToTalkHold() }}
           onPointerUp={() => endPushToTalkHold()}
           onPointerLeave={() => endPushToTalkHold()}
@@ -74,19 +80,18 @@ export function VoiceConciergeButton() {
       )}
       <button
         type="button"
-        className="tool-button voice-concierge-btn"
-        data-active={active || starting || undefined}
-        data-error={state.status === 'error' || undefined}
-        aria-label={t('VoiceConcierge.tooltip')}
+        className="tool-button statusbar-icon-button voice-concierge-trigger"
+        data-live={liveMic || starting ? 'true' : undefined}
+        data-error={state.status === 'error' ? 'true' : undefined}
+        aria-label={tooltipText}
         aria-haspopup="dialog"
         aria-expanded={open}
-        data-tooltip={t('VoiceConcierge.tooltip')}
+        data-tooltip={tooltipText}
         data-tooltip-side="top-end"
         onClick={() => setOpen((v) => !v)}
       >
-        {liveMic ? <span className="voice-concierge-dot" data-pulse /> : null}
+        {liveMic ? <span className="voice-concierge-live-dot" aria-hidden="true" /> : null}
         {active && state.muted ? <MicOffIcon /> : <MicIcon />}
-        <span className="statusbar-label">{statusText}</span>
       </button>
       {open && (
         <Popover

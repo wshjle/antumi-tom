@@ -14934,6 +14934,13 @@ export const MESSAGES = {
   "VoiceConcierge.preview": {"zh": "试听", "en": "Preview"},
   "VoiceConcierge.previewing": {"zh": "合成中…", "en": "Playing…"},
   "VoiceConcierge.testAndPreview": {"zh": "测试并试听", "en": "Test & preview"},
+  "VoiceConcierge.testApi": {"zh": "测试连接", "en": "Test API"},
+  "VoiceConcierge.testingApi": {"zh": "测试中…", "en": "Testing…"},
+  "VoiceConcierge.testSuccess": {"zh": "连接成功（{ms} ms），正在播放试听语音。", "en": "Connected ({ms} ms), playing preview audio."},
+  "VoiceConcierge.volcApiCardTitle": {"zh": "API 凭据与模型", "en": "API credentials & model"},
+  "VoiceConcierge.volcSpeakerCardTitle": {"zh": "官网音色与声音复刻", "en": "Official voices & cloning"},
+  "VoiceConcierge.filterVoicesLabel": {"zh": "筛选音色", "en": "Filter voices"},
+  "VoiceConcierge.advancedOptions": {"zh": "高级选项（语速、接口地址）", "en": "Advanced options (speed, endpoint)"},
   "VoiceConcierge.useCodexEngine": {"zh": "使用 Codex 原生语音", "en": "Use Codex native voice"},
   "VoiceConcierge.ttsSavedRestartHint": {"zh": "已保存（若切换了语音引擎，重新开启语音管家后生效）", "en": "Saved (reopen voice concierge to apply engine switch)"}
 } as const
