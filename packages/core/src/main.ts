@@ -1,5 +1,6 @@
 import { WechatRemoteService } from './wechat-remote'
 import { WechatRemoteStore } from './wechat-remote-store'
+import { VoiceConciergeService } from './voice-concierge-service'
 import { AgentProxyService, setActiveAgentProxy } from './agent-proxy'
 import { SourceFixService } from './source-fix-service'
 import { deliverSourceFix } from './source-fix-delivery'
@@ -125,6 +126,7 @@ import { AttachmentSweeper } from './attachment-sweep'
 timestampConsole()
 await useSystemProxy()
 const paths = antumiPaths()
+let voiceConcierge: VoiceConciergeService | null = null
 await mkdir(paths.home, { recursive: true, mode: 0o700 })
 await mkdir(paths.worktrees, { recursive: true })
 // Read once chat settings are loaded (worktreeRoots.load below), which say which root is current.
@@ -244,6 +246,7 @@ const conversations = new ConversationService(
       const ordinaryTask = conversation.taskId ? Boolean(task && !task.squadId) : undefined
       server?.broadcast('conversations.changed', { conversation, ...(ordinaryTask === undefined ? {} : { ordinaryTask }) })
       mobile.conversationChanged(conversation, () => Boolean(task?.squadId))
+      voiceConcierge?.conversationChanged(conversation, task)
       // A task's conversation says whether its agent waits on the user.
       service.chatChanged(event.conversation)
       schedules.conversationChanged(event.conversation)
@@ -361,6 +364,7 @@ const service = new TaskService(
   (event) => {
     if (event.type === 'changed') {
       server?.broadcast('tasks.changed', { task: event.task })
+      voiceConcierge?.taskChanged(event.task)
       if (event.reviewNotice) {
         for (const connection of server?.connections ?? []) {
           if (connection.mobile) connection.notify('tasks.reviewReady', event.reviewNotice)
@@ -708,6 +712,7 @@ const discussions = new DiscussionService(paths.database, {
 function notifyWorkFailure(notice: WorkFailureNotice): void {
   server?.broadcast('conversations.workFailed', notice)
   mobile.pushWorkFailure(notice)
+  voiceConcierge?.workFailed(notice.conversationId, notice.reason)
 }
 
 const configurationEvents = {
@@ -1306,6 +1311,23 @@ service.setInvestigationTasks({
 })
 
 const wechatStore = new WechatRemoteStore(paths.database)
+voiceConcierge = new VoiceConciergeService({
+  home: paths.home,
+  sessions: daemon,
+  environment,
+  autoTerms: () => [
+    ...projects.recent().map((p) => path.basename(p)).filter(Boolean),
+    ...profiles.list().filter((p) => !p.archivedAt).map((p) => p.name),
+    ...squads.list().filter((s) => !s.archivedAt).map((s) => s.name)
+  ],
+  hooks: {
+    changed: (state) => server?.broadcast('voiceConcierge.changed', { state }),
+    sdp: (payload) => server?.broadcast('voiceConcierge.sdp', payload),
+    transcript: (payload) => server?.broadcast('voiceConcierge.transcript', payload),
+    action: (action) => server?.broadcast('voiceConcierge.action', { action }),
+    profileChanged: (profile) => server?.broadcast('voiceConcierge.profileChanged', { profile })
+  }
+})
 wechat = new WechatRemoteService(wechatStore, {
   credentials,
   get: (id) => conversations.get(id),
@@ -1328,10 +1350,11 @@ server = await startRpcServer({
     sweeper: attachmentSweeper
   }, terminals, worktrees, browser, awake, terminalCommands, limits, runs, turns, chatSettings, environment, schedules, chatCommands, routines, discussions, wire, () => { server?.broadcast('git.changed', {}); profiles.tick() }, squads, todos, plugins, skills, mcpServers, smallModels, projectConfigs, modelProviders, sessionImports, accounts, cliMaintenance, analytics, automation, pets, new ProjectStar(sources), profiles, bookmarks, browserHistory, sourceUpdates,
     // Each client gets the links on hosts it reads (pull-request-readers).
-    { store: pullRequestStore, changed: (taskId, links) => server?.connections.forEach((connection) => connection.notify('pullRequests.changed', { taskId, links: linksFor(connection, links) })), ready: (service) => { pullRequests.current = service } }, browserSites, mobile, channels, squadCalls, writeback, agentProxy, wechat, memories, danmakuCorpus, workbuddy.plugins, agentConfiguration, () => { setImmediate(() => void shutdown()) })
+    { store: pullRequestStore, changed: (taskId, links) => server?.connections.forEach((connection) => connection.notify('pullRequests.changed', { taskId, links: linksFor(connection, links) })), ready: (service) => { pullRequests.current = service } }, browserSites, mobile, channels, squadCalls, writeback, agentProxy, wechat, memories, danmakuCorpus, workbuddy.plugins, agentConfiguration, () => { setImmediate(() => void shutdown()) }, voiceConcierge)
 })
 await writeCoreEndpoint({ port: server.port, token, pid: process.pid, protocolVersion: PROTOCOL_VERSION, version: packageJson.version })
 mobile.seed(conversations.list(true, true, true))
+voiceConcierge.seed(conversations.list(true, true, true), service.list())
 await mobile.start(coreUrl({ port: server.port, token }))
 channels.start()
 wechat.start()
@@ -1396,6 +1419,7 @@ async function shutdown(): Promise<void> {
   await squadCalls?.close()
   await profiles.close()
   await squads.close()
+  await voiceConcierge?.close()
   discussions.close()
   sourceUpdates?.stop()
   sourceQuestions.stop()

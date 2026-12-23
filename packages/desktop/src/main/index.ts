@@ -6,7 +6,7 @@ import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { spawn } from 'node:child_process'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, screen, session, shell, Tray, type OpenDialogOptions, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, screen, session, shell, systemPreferences, Tray, type OpenDialogOptions, type WebContents } from 'electron'
 import { z } from 'zod'
 import { AgentPreviewRef, connectRpc, coreUrl, PLUGIN_PAGE_SCHEME, PluginPageFiles, resolveUiLocale, UiLocale } from '@antumi/protocol'
 import { AGENT_PREVIEW_SCHEME } from '../shared/agent-preview'
@@ -953,7 +953,12 @@ ipcMain.handle('antumi:desktop-pet-action', (event, action: unknown) => {
     revealMainWindow()
     return
   }
-  revealMainWindow(undefined, false)
+  // Voice concierge actions run silently on the main window audio host without stealing focus.
+  if (parsed.data.kind !== 'voice-concierge') {
+    revealMainWindow(undefined, false)
+  } else if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow()
+  }
   const win = mainWindow
   if (!win || appQuitting) return
   const deliver = () => {
@@ -961,6 +966,53 @@ ipcMain.handle('antumi:desktop-pet-action', (event, action: unknown) => {
   }
   if (win.webContents.isLoading()) win.webContents.once('did-finish-load', deliver)
   else deliver()
+})
+
+let activeVoiceShortcut: string | null = null
+
+function updateVoiceShortcut(accelerator: string | null): { ok: boolean; accelerator: string | null; error?: string } {
+  if (activeVoiceShortcut) {
+    globalShortcut.unregister(activeVoiceShortcut)
+    activeVoiceShortcut = null
+  }
+  const trimmed = accelerator?.trim() ?? ''
+  if (!trimmed) return { ok: true, accelerator: null }
+  try {
+    const ok = globalShortcut.register(trimmed, () => {
+      if (appQuitting) return
+      const win = mainWindow
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('antumi:voice-shortcut-triggered')
+      }
+    })
+    if (!ok) {
+      return { ok: false, accelerator: null, error: '该快捷键已被系统或其他应用占用' }
+    }
+    activeVoiceShortcut = trimmed
+    return { ok: true, accelerator: trimmed }
+  } catch (error) {
+    return { ok: false, accelerator: null, error: error instanceof Error ? error.message : '无效快捷键' }
+  }
+}
+
+ipcMain.handle('antumi:voice-mic-permission', async () => {
+  if (process.platform === 'darwin') {
+    const status = systemPreferences.getMediaAccessStatus('microphone')
+    if (status === 'granted') return { granted: true, status }
+    if (status === 'not-determined') {
+      const granted = await systemPreferences.askForMediaAccess('microphone')
+      return { granted, status: granted ? 'granted' : 'denied' }
+    }
+    return { granted: false, status }
+  }
+  return { granted: true, status: 'granted' }
+})
+
+ipcMain.handle('antumi:voice-shortcut-set', (_event, accelerator: unknown) => {
+  if (accelerator !== null && typeof accelerator !== 'string') {
+    return { ok: false, accelerator: activeVoiceShortcut, error: 'invalid accelerator' }
+  }
+  return updateVoiceShortcut(accelerator)
 })
 
 // Newer Antumi releases on GitHub. Only a packaged app looks, unless ANTUMI_UPDATE_API points it at
@@ -1073,6 +1125,21 @@ app.on('second-instance', () => {
 
 void app.whenReady().then(async () => {
   if (!primary) return
+  // Only Antumi's own app windows may capture the microphone for the voice concierge.
+  const isOwnAppWebContents = (wc: WebContents | null): boolean =>
+    Boolean(wc && ((mainWindow && !mainWindow.isDestroyed() && wc.id === mainWindow.webContents.id) || desktopPet.owns(wc)))
+  const ownPermissions = new Set(['media', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'notifications'])
+  session.defaultSession.setPermissionCheckHandler((wc, permission) => {
+    if (permission === 'media') return isOwnAppWebContents(wc)
+    return ownPermissions.has(permission) ? isOwnAppWebContents(wc) : true
+  })
+  session.defaultSession.setPermissionRequestHandler((wc, permission, callback) => {
+    if (permission === 'media') {
+      callback(isOwnAppWebContents(wc))
+      return
+    }
+    callback(ownPermissions.has(permission) ? isOwnAppWebContents(wc) : true)
+  })
   protocol.handle(PREVIEW_SCHEME, servePreview)
   protocol.handle(AGENT_PREVIEW_SCHEME, (request) => agentPreviewPages.serve(request, async ({ conversationId, path }, resource, origin) => {
     const endpoint = await backend.coreEndpoint()
@@ -1155,6 +1222,8 @@ app.on('window-all-closed', () => {
 })
 
 app.on('will-quit', () => {
+  globalShortcut.unregisterAll()
+  activeVoiceShortcut = null
   tray?.destroy()
   tray = null
 })

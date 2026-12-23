@@ -36,7 +36,12 @@ export const DesktopPetAction = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('open-target'), target: DesktopPetTarget }),
   z.object({ kind: z.literal('new-conversation'), projectPath: z.string().max(4096).optional() }),
   z.object({ kind: z.literal('pick-project-new-conversation') }),
-  z.object({ kind: z.literal('open-settings'), section: z.literal('pet') })
+  z.object({ kind: z.literal('open-settings'), section: z.literal('pet') }),
+  z.object({
+    kind: z.literal('voice-concierge'),
+    command: z.enum(['toggle', 'start', 'stop', 'toggle-mute', 'set-mode']),
+    mode: z.enum(['continuous', 'push-to-talk']).optional()
+  })
 ])
 export type DesktopPetAction = z.infer<typeof DesktopPetAction>
 export const DesktopPetGeometry = z.object({

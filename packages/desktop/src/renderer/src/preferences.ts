@@ -65,6 +65,8 @@ const Preferences = z.object({
   petRememberPosition: z.boolean().catch(true),
   petSavedPosition: PetSavedPositionPreference,
   petMiniEdge: PetMiniEdgePreference,
+  voiceConciergeMode: z.enum(['continuous', 'push-to-talk']).catch('continuous'),
+  voiceConciergeShortcut: z.string().max(64).catch('Alt+Space'),
   danmaku: DanmakuPreferences,
   terminalFontSize: z.number().int().min(10).max(20).catch(12),
   // How far apart the terminal's lines are, as a multiple of the font's own line: Geist Mono's is

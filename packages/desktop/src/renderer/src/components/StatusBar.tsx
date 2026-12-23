@@ -14,6 +14,7 @@ import { UsageBar } from './UsageBar'
 import { useFolderChanges } from './ConversationInspector'
 import { openRuns } from '../schedules'
 import { Popover } from './Popover'
+import { VoiceConciergeButton } from './VoiceConciergeButton'
 import { UpdatesButton } from './UpdatesButton'
 import { openSetup } from '../setup-controller'
 import { ContextMenu, MenuItem, type MenuPoint } from './ContextMenu'
@@ -485,6 +486,7 @@ export function StatusBar({ panelsInTitleBar }: { panelsInTitleBar: boolean }) {
       <WorktreeButton />
       {!panelsInTitleBar && <UtilityPanelButtons side="top-end" />}
       <div className="statusbar-actions">
+        <VoiceConciergeButton />
         <DanmakuButton />
         <AwakeButton />
         <FeedbackButton />

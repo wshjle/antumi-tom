@@ -199,5 +199,12 @@ contextBridge.exposeInMainWorld('antumi', {
     const handler = (_event: IpcRendererEvent, shortcut: unknown) => listener(shortcut)
     ipcRenderer.on('antumi:panel-shortcut', handler)
     return () => ipcRenderer.removeListener('antumi:panel-shortcut', handler)
+  },
+  voiceMicPermission: (): Promise<unknown> => ipcRenderer.invoke('antumi:voice-mic-permission'),
+  setVoiceShortcut: (accelerator: string | null): Promise<unknown> => ipcRenderer.invoke('antumi:voice-shortcut-set', accelerator),
+  onVoiceShortcutTriggered: (listener: () => void): (() => void) => {
+    const handler = () => listener()
+    ipcRenderer.on('antumi:voice-shortcut-triggered', handler)
+    return () => ipcRenderer.removeListener('antumi:voice-shortcut-triggered', handler)
   }
 })

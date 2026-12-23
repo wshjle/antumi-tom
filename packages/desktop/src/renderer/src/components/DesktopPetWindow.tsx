@@ -28,6 +28,7 @@ import { PopOutIcon } from './icons'
 import type { PetPose } from './pet-skin'
 import { PetContextMenu } from './PetContextMenu'
 import { PetEventToast } from './PetEventToast'
+import { PetVoiceToast, usePetVoiceBubble } from './PetVoiceToast'
 import { PetHud } from './PetHud'
 import { PetPermissionBubble } from './PetPermissionBubble'
 import { usePetSkin } from './PetSprite'
@@ -262,6 +263,8 @@ export function DesktopPetWindow() {
     }
   }, [summary.state, dragging, menuOpen, hudMode, petDnd, petLevel, reduced, skin.hasIdleShows, finishedIdleShow])
 
+  const voiceBubble = usePetVoiceBubble()
+  const hasVoiceBubble = Boolean(voiceBubble.transcript || voiceBubble.action)
   const miniEdge = resolveEffectiveMiniEdge(geometry, petMiniEdge)
   const overlayKind: PetOverlayKind = dragging
     ? 'none'
@@ -271,7 +274,7 @@ export function DesktopPetWindow() {
         ? 'permission'
         : hudMode !== 'closed' && petShowHud
           ? 'hud'
-          : notice !== null && !petDnd
+          : (notice !== null && !petDnd) || hasVoiceBubble
             ? 'speech'
             : 'none'
   const peekExpanded = Boolean(miniEdge && (peekHovered || overlayKind !== 'none'))
@@ -718,6 +721,9 @@ export function DesktopPetWindow() {
               onToggleDnd={toggleDnd}
               onSwitchMode={switchMode}
               onOpenSettings={openSettings}
+              onVoiceCommand={(command, nextMode) => {
+                sendDesktopPetAction({ kind: 'voice-concierge', command, ...(nextMode ? { mode: nextMode } : {}) })
+              }}
               onClose={() => setMenuOpen(false)}
             />
           )}
@@ -746,13 +752,23 @@ export function DesktopPetWindow() {
               onClose={() => setHudMode('closed')}
             />
           )}
-          {overlayKind === 'speech' && notice && (
+          {overlayKind === 'speech' && (notice && !petDnd ? (
             <PetEventToast
               event={notice}
               onOpen={() => openTarget(notice.target)}
               onDismiss={() => setNotice(null)}
             />
-          )}
+          ) : hasVoiceBubble ? (
+            <PetVoiceToast
+              transcript={voiceBubble.transcript}
+              action={voiceBubble.action}
+              onOpenTarget={(target) => {
+                openTarget(target)
+                voiceBubble.dismiss()
+              }}
+              onDismiss={voiceBubble.dismiss}
+            />
+          ) : null)}
         </div>
       )}
     </div>

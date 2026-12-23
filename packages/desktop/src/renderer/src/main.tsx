@@ -14,6 +14,7 @@ import { followDesktopPet, DesktopPetWindow } from './components/DesktopPetWindo
 import { followRequestPopup, RequestPopup } from './components/RequestPopup'
 import { startCoreConnection, useCore } from './core-store'
 import { startDesktopPetHost } from './desktop-pet-host'
+import { startVoiceConciergeHost } from './voice-concierge-audio'
 import { startPanelWindowHost } from './panel-window-host'
 import { startPanelWindowPage, thisPanelKind } from './panel-window-page'
 import { PanelWindow } from './components/PanelWindow'
@@ -82,6 +83,8 @@ if (playground) {
   startNotifications()
   const stopDesktopPetHost = startDesktopPetHost()
   window.addEventListener('beforeunload', stopDesktopPetHost, { once: true })
+  const stopVoiceConciergeHost = startVoiceConciergeHost()
+  window.addEventListener('beforeunload', stopVoiceConciergeHost, { once: true })
   startInboxSeen()
   startDisabledAgentsMirror()
   startPanelWindowHost()

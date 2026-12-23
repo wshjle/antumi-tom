@@ -1,0 +1,184 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { Conversation, Task } from '@antumi/protocol'
+import type { DaemonEvent } from '@antumi/protocol/node'
+import type { SessionHost } from './daemon-client'
+import type { EnvironmentService } from './environment-check'
+import { VoiceConciergeService } from './voice-concierge-service'
+
+function createFakeDaemon() {
+  const listeners = new Set<(event: DaemonEvent) => void>()
+  const writes: Array<Record<string, unknown>> = []
+  let killed: string[] = []
+  const host: SessionHost = {
+    request: vi.fn(async (method: string, params: Record<string, unknown>) => {
+      if (method === 'spawnPipe') return { sessionId: 'concierge-sess-1' }
+      if (method === 'write') {
+        for (const line of String(params.data).split('\n')) {
+          if (line.trim()) writes.push(JSON.parse(line) as Record<string, unknown>)
+        }
+        return { ok: true }
+      }
+      if (method === 'kill') {
+        killed.push(String(params.sessionId))
+        return { ok: true }
+      }
+      throw new Error(`unexpected daemon method ${method}`)
+    }) as unknown as SessionHost['request'],
+    onEvent: (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    }
+  }
+  const emitFromCodex = (frame: Record<string, unknown>) => {
+    const data = `${JSON.stringify(frame)}\n`
+    for (const listener of listeners) {
+      listener({ event: 'data', sessionId: 'concierge-sess-1', data, offset: 0 })
+    }
+  }
+  return { host, writes, killed, emitFromCodex }
+}
+
+const fakeEnv = {
+  current: () => ({ checks: [{ tool: 'codex', status: 'ok', signedIn: true }] })
+} as unknown as EnvironmentService
+
+describe('VoiceConciergeService', () => {
+  it('completes WebRTC handshake, forwards SDP answer, and announces background completion', async () => {
+    vi.useFakeTimers()
+    try {
+      const daemon = createFakeDaemon()
+      const sdpReceived = vi.fn()
+      const transcriptReceived = vi.fn()
+      const service = new VoiceConciergeService({
+        home: '/tmp/antumi-test',
+        sessions: daemon.host,
+        environment: fakeEnv,
+        readAuth: async () => ({ type: 'chatgpt', tokens: { access_token: 'tok' } }),
+        hooks: {
+          changed: () => {},
+          sdp: sdpReceived,
+          transcript: transcriptReceived,
+          action: () => {}
+        }
+      })
+
+      await service.start({ sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n', mode: 'continuous' })
+      expect(service.snapshot().status).toBe('starting')
+
+      const initReq = daemon.writes[0]
+      expect(initReq?.method).toBe('initialize')
+      daemon.emitFromCodex({ id: initReq?.id, result: { codexHome: '/tmp/.codex' } })
+
+      const threadStartReq = daemon.writes.find((w) => w.method === 'thread/start')
+      expect(threadStartReq).toBeTruthy()
+      daemon.emitFromCodex({ id: threadStartReq?.id, result: { thread: { id: 'thr-1' } } })
+
+      const rtStartReq = daemon.writes.find((w) => w.method === 'thread/realtime/start')
+      expect(rtStartReq?.params).toMatchObject({
+        threadId: 'thr-1',
+        outputModality: 'audio',
+        version: 'v3',
+        transport: { type: 'webrtc', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' }
+      })
+
+      daemon.emitFromCodex({ method: 'thread/realtime/sdp', params: { threadId: 'thr-1', sdp: 'v=0\r\nanswer' } })
+      expect(sdpReceived).toHaveBeenCalledWith({ threadId: 'thr-1', sdp: 'v=0\r\nanswer' })
+
+      daemon.emitFromCodex({ method: 'thread/realtime/started', params: { threadId: 'thr-1', version: 'v3' } })
+      expect(service.snapshot().status).toBe('active')
+
+      // Background conversation finishes a turn -> debounced appendSpeech
+      const convBefore = {
+        id: '11111111-1111-4111-8111-111111111111',
+        title: '修复登录页',
+        agent: 'claude',
+        sessionId: 's1',
+        updatedAt: 1000,
+        chat: { turn: 'running', request: null }
+      } as unknown as Conversation
+      const convAfter = {
+        ...convBefore,
+        updatedAt: 2000,
+        lastTurn: { stageId: 'st-1', id: 't-1', endedAt: 2000, state: 'completed' },
+        chat: { turn: 'idle', request: null }
+      } as unknown as Conversation
+
+      service.seed([convBefore], [] as Task[])
+      service.conversationChanged(convAfter, null)
+      vi.advanceTimersByTime(1300)
+
+      const speechReq = daemon.writes.find((w) => w.method === 'thread/realtime/appendSpeech')
+      expect(speechReq?.params).toMatchObject({
+        threadId: 'thr-1'
+      })
+      expect(String((speechReq?.params as { text: string }).text)).toContain('修复登录页')
+
+      await service.stop()
+      expect(service.snapshot().status).toBe('off')
+      expect(daemon.killed).toContain('concierge-sess-1')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('rejects start when Codex is not signed in with ChatGPT', async () => {
+    const daemon = createFakeDaemon()
+    const service = new VoiceConciergeService({
+      home: '/tmp/antumi-test',
+      sessions: daemon.host,
+      environment: fakeEnv,
+      readAuth: async () => ({ type: 'api-key' }),
+      hooks: { changed: () => {}, sdp: () => {}, transcript: () => {}, action: () => {} }
+    })
+
+    await expect(service.start({ sdp: 'v=0' })).rejects.toThrow(/ChatGPT/)
+    expect(service.snapshot().available).toBe(false)
+  })
+
+  it('injects persisted memories, custom dictionary, and auto terms into realtime prompt and hot-syncs live updates', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const path = await import('node:path')
+    const home = mkdtempSync(path.join(tmpdir(), 'antumi-vc-svc-'))
+    try {
+      const daemon = createFakeDaemon()
+      const profileChanged = vi.fn()
+      const service = new VoiceConciergeService({
+        home,
+        sessions: daemon.host,
+        environment: fakeEnv,
+        autoTerms: () => ['antumi', '代码审查员'],
+        readAuth: async () => ({ type: 'chatgpt', tokens: { access_token: 'tok' } }),
+        hooks: { changed: () => {}, sdp: () => {}, transcript: () => {}, action: () => {}, profileChanged }
+      })
+
+      await service.saveMemory({ text: '默认派活优先用 Claude Code' })
+      await service.saveDictionaryEntry({ term: 'Antumi', aliases: ['安图米'], note: '主项目' })
+      await service.setInstructions('汇报尽量一句话说完')
+
+      await service.start({ sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' })
+      const initReq = daemon.writes[0]
+      daemon.emitFromCodex({ id: initReq?.id, result: {} })
+      const threadStartReq = daemon.writes.find((w) => w.method === 'thread/start')
+      daemon.emitFromCodex({ id: threadStartReq?.id, result: { thread: { id: 'thr-2' } } })
+
+      const rtStartReq = daemon.writes.find((w) => w.method === 'thread/realtime/start')
+      const prompt = String((rtStartReq?.params as { prompt?: string })?.prompt ?? '')
+      expect(prompt).toContain('默认派活优先用 Claude Code')
+      expect(prompt).toContain('Antumi（常见误听/同音：安图米）：主项目')
+      expect(prompt).toContain('代码审查员')
+      expect(prompt).toContain('汇报尽量一句话说完')
+
+      daemon.emitFromCodex({ method: 'thread/realtime/started', params: { threadId: 'thr-2', version: 'v3' } })
+      await service.saveDictionaryEntry({ term: 'worktree', aliases: ['工作树'] })
+      const hotSync = daemon.writes.find((w) => w.method === 'thread/realtime/appendText')
+      expect(hotSync?.params).toMatchObject({ threadId: 'thr-2', role: 'developer' })
+      expect(String((hotSync?.params as { text?: string })?.text)).toContain('worktree')
+      expect(profileChanged).toHaveBeenCalled()
+
+      await service.stop()
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+})

@@ -1308,3 +1308,21 @@ export function DanmakuIcon() {
     </svg>
   )
 }
+
+export function MicIcon() {
+  return (
+    <svg {...stroked}>
+      <rect x="7.5" y="2.75" width="5" height="8.5" rx="2.5" />
+      <path d="M4.75 9.75a5.25 5.25 0 0 0 10.5 0M10 15v2.5M7.25 17.5h5.5" />
+    </svg>
+  )
+}
+
+export function MicOffIcon() {
+  return (
+    <svg {...stroked}>
+      <path d="M12.5 9.5V5.25a2.5 2.5 0 0 0-4.7-1.2M7.5 7.5v1.25a2.5 2.5 0 0 0 4.05 1.95" />
+      <path d="M4.75 9.75a5.25 5.25 0 0 0 8.55 4.05M15.25 9.75a5.2 5.2 0 0 1-.4 2.02M10 15v2.5M7.25 17.5h5.5M3.25 3.25l13.5 13.5" />
+    </svg>
+  )
+}

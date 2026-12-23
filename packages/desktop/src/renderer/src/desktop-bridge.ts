@@ -112,6 +112,9 @@ declare global {
       sendPanelBrowserContext?(payload: unknown): Promise<unknown>
       forwardPanelShortcut?(shortcut: unknown): void
       onPanelShortcut?(listener: (shortcut: unknown) => void): () => void
+      voiceMicPermission?(): Promise<unknown>
+      setVoiceShortcut?(accelerator: string | null): Promise<unknown>
+      onVoiceShortcutTriggered?(listener: () => void): () => void
       // Newer releases (main's app-update.ts); absent from a main older than the renderer.
       updateState?(): Promise<unknown>
       checkForUpdate?(): Promise<unknown>
@@ -702,4 +705,23 @@ export function onDesktopPetAction(listener: (value: DesktopPetAction) => void):
 
 export function onDesktopPetMainState(listener: (alive: boolean) => void): () => void {
   return window.antumi?.onDesktopPetMainState?.(listener) ?? (() => {})
+}
+
+const MicPermission = z.object({ granted: z.boolean(), status: z.string() })
+const VoiceShortcutResult = z.object({ ok: z.boolean(), accelerator: z.string().nullable(), error: z.string().optional() })
+
+export async function requestVoiceMicPermission(): Promise<{ granted: boolean; status: string }> {
+  const raw = await window.antumi?.voiceMicPermission?.().catch(() => null)
+  const parsed = MicPermission.safeParse(raw)
+  return parsed.success ? parsed.data : { granted: true, status: 'unknown' }
+}
+
+export async function setVoiceGlobalShortcut(accelerator: string | null): Promise<{ ok: boolean; accelerator: string | null; error?: string }> {
+  const raw = await window.antumi?.setVoiceShortcut?.(accelerator).catch(() => null)
+  const parsed = VoiceShortcutResult.safeParse(raw)
+  return parsed.success ? parsed.data : { ok: false, accelerator: null }
+}
+
+export function onVoiceShortcutTriggered(listener: () => void): () => void {
+  return window.antumi?.onVoiceShortcutTriggered?.(listener) ?? (() => {})
 }

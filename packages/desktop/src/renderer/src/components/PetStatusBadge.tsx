@@ -1,6 +1,7 @@
 import { t } from '../i18n'
 import type { CompanionSummary } from '../pet-companion-state'
-import { CheckIcon, CodeIcon, HelpIcon, LockIcon, PauseIcon, SquadIcon, WarningIcon } from './icons'
+import { CheckIcon, CodeIcon, HelpIcon, LockIcon, MicIcon, MicOffIcon, PauseIcon, SquadIcon, WarningIcon } from './icons'
+import { useVoiceConcierge } from '../voice-concierge-store'
 import './pet-companion.css'
 
 export function PetStatusBadge({ summary, dnd, reduced }: {
@@ -8,6 +9,8 @@ export function PetStatusBadge({ summary, dnd, reduced }: {
   dnd: boolean
   reduced: boolean
 }) {
+  const voice = useVoiceConcierge((s) => s.state)
+  const voiceActive = voice.status === 'active' || voice.status === 'starting'
   if (dnd) {
     return (
       <span className="pet-status-badge" data-tone="muted" title={t('Pet.stateDnd')}>
@@ -37,6 +40,27 @@ export function PetStatusBadge({ summary, dnd, reduced }: {
       <span className="pet-status-badge" data-tone="danger" title={t('Pet.stateFailed')}>
         <WarningIcon />
         {summary.failedCount > 1 && <span>{summary.failedCount}</span>}
+      </span>
+    )
+  }
+  if (voiceActive) {
+    const live = voice.status === 'active' && !voice.muted
+    const label = voice.status === 'starting'
+      ? t('VoiceConcierge.starting')
+      : voice.muted
+        ? t('VoiceConcierge.standby')
+        : voice.activity === 'speaking'
+          ? t('VoiceConcierge.speaking')
+          : t('VoiceConcierge.listening')
+    return (
+      <span
+        className="pet-status-badge"
+        data-tone={live ? 'running' : 'muted'}
+        data-animated={(live && !reduced) || undefined}
+        title={label}
+      >
+        {live && <span className="pet-status-pulse" aria-hidden="true" />}
+        {voice.muted ? <MicOffIcon /> : <MicIcon />}
       </span>
     )
   }

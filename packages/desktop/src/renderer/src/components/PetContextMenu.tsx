@@ -11,6 +11,8 @@ import {
   FolderIcon,
   GearIcon,
   LockIcon,
+  MicIcon,
+  MicOffIcon,
   MonitorIcon,
   PauseIcon,
   PlusIcon,
@@ -18,6 +20,8 @@ import {
   PopOutIcon,
   SparkIcon
 } from './icons'
+import { useVoiceConcierge } from '../voice-concierge-store'
+import { usePreferences } from '../preferences'
 import './pet-companion.css'
 
 export function PetContextMenu({
@@ -35,6 +39,7 @@ export function PetContextMenu({
   onToggleDnd,
   onSwitchMode,
   onOpenSettings,
+  onVoiceCommand,
   onClose
 }: {
   mode: PetMode
@@ -51,9 +56,15 @@ export function PetContextMenu({
   onToggleDnd(): void
   onSwitchMode(mode: PetMode): void
   onOpenSettings(): void
+  onVoiceCommand?(command: 'toggle' | 'toggle-mute' | 'set-mode', mode?: 'continuous' | 'push-to-talk'): void
   onClose(): void
 }) {
   useLocale((s) => s.locale)
+  const voiceSupported = useVoiceConcierge((s) => s.supported)
+  const voice = useVoiceConcierge((s) => s.state)
+  const prefVoiceMode = usePreferences((s) => s.voiceConciergeMode)
+  const voiceActive = voice.status === 'active' || voice.status === 'starting'
+  const currentVoiceMode = voiceActive ? voice.mode : prefVoiceMode
   const [projectsExpanded, setProjectsExpanded] = useState(false)
   const [modesExpanded, setModesExpanded] = useState(false)
   const recentChoices = useRecentProjectChoices(projectsExpanded)
@@ -136,6 +147,48 @@ export function PetContextMenu({
       </button>
 
       <div className="pet-menu-sep" role="separator" />
+
+      {voiceSupported && onVoiceCommand && (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            className="pet-menu-item"
+            disabled={!voice.available && !voiceActive}
+            onClick={act(() => onVoiceCommand('toggle'))}
+          >
+            <MicIcon />
+            <span className="pet-menu-label">
+              {voiceActive ? t('VoiceConcierge.petStop') : t('VoiceConcierge.petStart')}
+            </span>
+          </button>
+          {voice.status === 'active' && (
+            <button
+              type="button"
+              role="menuitem"
+              className="pet-menu-item"
+              onClick={act(() => onVoiceCommand('toggle-mute'))}
+            >
+              {voice.muted ? <MicIcon /> : <MicOffIcon />}
+              <span className="pet-menu-label">
+                {voice.muted ? t('VoiceConcierge.petUnmute') : t('VoiceConcierge.petMute')}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            className="pet-menu-item"
+            onClick={act(() => onVoiceCommand('set-mode', currentVoiceMode === 'continuous' ? 'push-to-talk' : 'continuous'))}
+          >
+            <SparkIcon />
+            <span className="pet-menu-label">
+              {currentVoiceMode === 'continuous' ? t('VoiceConcierge.petSwitchToPtt') : t('VoiceConcierge.petSwitchToContinuous')}
+            </span>
+          </button>
+          <div className="pet-menu-sep" role="separator" />
+        </>
+      )}
 
       <button type="button" role="menuitem" className="pet-menu-item" onClick={act(onToggleHud)}>
         <SparkIcon />

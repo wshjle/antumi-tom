@@ -2,6 +2,7 @@ import { canShowDesktopPet, onDesktopPetAction, onDesktopPetMiniChanged, onDeskt
 import { openConversationDraft, openConversationTarget, selectTask, setSettingsOpen, useCore, visibleConversationIds } from './core-store'
 import { setPreference, usePreferences } from './preferences'
 import { unseenConversations } from './attention'
+import { setVoiceConciergeMode, startVoiceConcierge, stopVoiceConcierge, toggleVoiceConcierge, toggleVoiceConciergeMute } from './voice-concierge-audio'
 import type { PetWindowConfig } from '../../shared/desktop-pet'
 
 export function startDesktopPetHost(): () => void {
@@ -86,6 +87,13 @@ export function startDesktopPetHost(): () => void {
       else if (action.kind === 'pick-project-new-conversation') {
         void pickFolder().then((picked) => { if (!stopped && picked) openConversationDraft([picked]) }).catch(() => {})
       } else if (action.kind === 'open-settings') setSettingsOpen(true, action.section)
+      else if (action.kind === 'voice-concierge') {
+        if (action.command === 'toggle') void toggleVoiceConcierge()
+        else if (action.command === 'start') void startVoiceConcierge()
+        else if (action.command === 'stop') void stopVoiceConcierge()
+        else if (action.command === 'toggle-mute') void toggleVoiceConciergeMute()
+        else if (action.command === 'set-mode' && action.mode) void setVoiceConciergeMode(action.mode)
+      }
     })
   ]
   return () => { stopped = true; unsubscribes.forEach((unsubscribe) => unsubscribe()) }

@@ -21,6 +21,8 @@ import { useReducedMotion } from '../reduced-motion'
 import { popupKey, type PopupEntry } from '../request-popup'
 import { PetContextMenu } from './PetContextMenu'
 import { PetEventToast } from './PetEventToast'
+import { PetVoiceToast, usePetVoiceBubble } from './PetVoiceToast'
+import { setVoiceConciergeMode, toggleVoiceConcierge, toggleVoiceConciergeMute } from '../voice-concierge-audio'
 import { PetHud } from './PetHud'
 import { PetPermissionBubble } from './PetPermissionBubble'
 import { usePetSkin } from './PetSprite'
@@ -335,6 +337,9 @@ export function AppPet() {
     stageRef.current?.play('greet')
   }, [reopenPendingCount, showPermissionBubble, dnd, permissionVisible, openPendingRequests, showHud])
 
+  const voiceBubble = usePetVoiceBubble()
+  const hasVoiceBubble = Boolean(voiceBubble.transcript || voiceBubble.action)
+
   if (!activeInApp || settingsOpen || guiding || !summary || !allPendingSummary) return null
 
   const overlayKind = stageHidden
@@ -345,7 +350,7 @@ export function AppPet() {
         ? 'permission'
         : hudMode !== 'closed' && showHud
           ? 'hud'
-          : notice && !dnd
+          : (notice && !dnd) || hasVoiceBubble
             ? 'speech'
             : 'none'
 
@@ -415,6 +420,11 @@ export function AppPet() {
               onToggleDnd={() => setPreference('petDnd', !usePreferences.getState().petDnd)}
               onSwitchMode={switchMode}
               onOpenSettings={() => setSettingsOpen(true, 'pet')}
+              onVoiceCommand={(command, nextMode) => {
+                if (command === 'toggle') void toggleVoiceConcierge()
+                else if (command === 'toggle-mute') void toggleVoiceConciergeMute()
+                else if (command === 'set-mode' && nextMode) void setVoiceConciergeMode(nextMode)
+              }}
               onClose={() => setMenuAt(null)}
             />
           )}
@@ -442,13 +452,23 @@ export function AppPet() {
               onClose={() => setHudMode('closed')}
             />
           )}
-          {overlayKind === 'speech' && notice && (
+          {overlayKind === 'speech' && (notice && !dnd ? (
             <PetEventToast
               event={notice}
               onOpen={() => openTarget(notice.target)}
               onDismiss={() => setNotice(null)}
             />
-          )}
+          ) : hasVoiceBubble ? (
+            <PetVoiceToast
+              transcript={voiceBubble.transcript}
+              action={voiceBubble.action}
+              onOpenTarget={(target) => {
+                openTarget(target)
+                voiceBubble.dismiss()
+              }}
+              onDismiss={voiceBubble.dismiss}
+            />
+          ) : null)}
         </div>
       )}
     </>

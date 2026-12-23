@@ -4,6 +4,7 @@ import { mergeCliStatuses } from './agent-cli-state'
 import { getLocale, t } from './i18n'
 import { accountsSupported, activeAccount, forChannels, isHelper, sourceRunStop, usageAccount, type AccountCredits, type AccountKey, type AgentAccounts } from '@antumi/protocol'
 import { useEffect, useMemo, useState } from 'react'
+import { emitVoiceConciergeSdp, emitVoiceConciergeTranscript, useVoiceConcierge } from './voice-concierge-store'
 import { create } from 'zustand'
 import {
   RpcError,
@@ -1932,6 +1933,17 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
           useCore.setState((state) => ({ squadRuns: { ...state.squadRuns, [run.id]: run } }))
         })
         if (full) rpc.on('git.changed', () => useCore.setState((s) => ({ gitRevision: s.gitRevision + 1 })))
+        if (withPetContext) {
+          rpc.on('voiceConcierge.changed', ({ state }) => useVoiceConcierge.getState().applyState(state))
+          rpc.on('voiceConcierge.transcript', (payload) => {
+            const prev = useVoiceConcierge.getState().state.transcript
+            const text = payload.text ?? (prev && prev.role === payload.role && !prev.done ? `${prev.text}${payload.delta ?? ''}` : (payload.delta ?? ''))
+            emitVoiceConciergeTranscript({ role: payload.role, text, done: payload.done, at: payload.at })
+          })
+          rpc.on('voiceConcierge.action', ({ action }) => useVoiceConcierge.getState().applyAction(action))
+          rpc.on('voiceConcierge.profileChanged', ({ profile }) => useVoiceConcierge.getState().applyProfile(profile))
+        }
+        if (full) rpc.on('voiceConcierge.sdp', (payload) => emitVoiceConciergeSdp(payload))
         rpc.on('tasks.changed', ({ task }) => {
           if (!initialized) taskChanges.set(task.id, task)
           useCore.setState((s) => ({ tasks: { ...s.tasks, [task.id]: task } }))
@@ -2086,6 +2098,10 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
         if (full && rpc.features.includes('plugins')) void rpc.call('plugins.list', {}).then((plugins) => { if (!pluginsChanged) receivePlugins(plugins) }).catch(() => {})
         const accounts = full && rpc.features.includes('agent-accounts') ? await rpc.call('accounts.list', {}).catch(() => null) : null
         if (full && rpc.features.includes('environment')) void rpc.call('system.environment', {}).then((environment) => useCore.setState({ environment })).catch(() => {})
+        const voiceSupported = rpc.features.includes('voice-concierge')
+        useVoiceConcierge.getState().setSupported(voiceSupported)
+        if (withPetContext && voiceSupported) void rpc.call('voiceConcierge.status', {}).then((state) => useVoiceConcierge.getState().applyState(state)).catch(() => {})
+        if (full && voiceSupported) void rpc.call('voiceConcierge.profile', {}).then((profile) => useVoiceConcierge.getState().applyProfile(profile)).catch(() => {})
         useCore.setState((s) => ({
           rpc,
           connection: 'connected',
@@ -2128,6 +2144,7 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
       }
       // A sign-in belongs to the connection that started it; core has dropped it.
       useCore.setState({ rpc: null, connection: 'connecting', login: null, environment: null })
+      useVoiceConcierge.getState().reset()
       await sleep(RETRY_MS)
     }
   })()

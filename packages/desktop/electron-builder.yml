@@ -33,6 +33,8 @@ npmRebuild: false
 afterPack: scripts/mac-adhoc-sign.mjs
 mac:
   category: public.app-category.developer-tools
+  extendInfo:
+    NSMicrophoneUsageDescription: Antumi uses your microphone for the realtime voice concierge.
   # An 824px rounded portrait on the 1024px macOS grid, with room for its shadow.
   icon: build/icon.png
   # Every installer is named <version>-<os>-<arch>, so a download says which system it is for. The
