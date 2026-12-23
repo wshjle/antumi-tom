@@ -12,6 +12,7 @@ import { calendarDays } from './dashboard-stats'
 
 const FileMessage = z.object({ kind: z.literal('file'), file: z.string(), reset: z.boolean(), events: z.array(UsageEvent), checkpoint: ScanCheckpoint.nullable() })
 const DoneMessage = z.object({ kind: z.literal('done'), files: z.number(), errors: z.array(z.string()) })
+const QUARTER_MS = 15 * 60_000
 const Sample = z.object({ at: z.number(), used: z.number(), reset: z.number().nullable() })
 export type UsageAnalyticsDeps = {
   roots(): ScanRoot[]
@@ -128,7 +129,7 @@ export class UsageAnalytics {
       const events = meteredModels(item.metering).map((tokens, index) => {
         const event = usageEvent(stage.agent, `live:${stage.id}/${item.id}/${index}`, item.at,
         { session: stage.providerSessionId, model: tokens.model, cwd: null, turn: item.providerRef ?? item.id }, tokens, {
-          origin: 'live', source: 'antumi', account: stage.account ?? null, identity: this.identity(stage),
+          origin: 'live', ownTurn: true, source: 'antumi', account: stage.account ?? null, identity: this.identity(stage),
           startedAt: item.durationMs === null ? this.starts.get(stage.id) ?? stage.startedAt : item.at - item.durationMs
         })
         return stage.route ? { ...event, costUsd: null, costKind: null } : event
@@ -221,6 +222,8 @@ export class UsageAnalytics {
     const canonical = new Map<string, UsageEvent>()
     for (const row of this.db.prepare('SELECT data FROM usage_records WHERE at >= ? ORDER BY file,id').all(since)) {
       const event = UsageEvent.parse(JSON.parse(String(row.data)))
+      // Recorded as the session's running total before UsageEvent.ownTurn; Claude's own logs have every turn.
+      if (event.origin === 'live' && !event.ownTurn && event.agent === 'claude') continue
       const key = `${event.agent}/${event.id}`
       const previous = canonical.get(key)
       if (!previous) canonical.set(key, event)
@@ -266,9 +269,17 @@ export class UsageAnalytics {
 
   history(filter: UsageFilter): UsageHistory {
     const date = new Intl.DateTimeFormat('en-CA', { timeZone: filter.timeZone, year: 'numeric', month: '2-digit', day: '2-digit' })
+    // Formatting a date costs far more than the rest of a row, and every time zone changes its day
+    // on a quarter of an hour, so the events of one quarter share the answer.
+    const quarters = new Map<number, string>()
     const key = (at: number) => {
-      const parts = Object.fromEntries(date.formatToParts(at).map((part) => [part.type, part.value]))
-      return `${parts.year}-${parts.month}-${parts.day}`
+      const quarter = Math.floor(at / QUARTER_MS)
+      const known = quarters.get(quarter)
+      if (known !== undefined) return known
+      const parts = Object.fromEntries(date.formatToParts(quarter * QUARTER_MS).map((part) => [part.type, part.value]))
+      const day = `${parts.year}-${parts.month}-${parts.day}`
+      quarters.set(quarter, day)
+      return day
     }
     const days = calendarDays(key(this.now()), filter.range)
     const allowed = new Set(days)
@@ -279,14 +290,15 @@ export class UsageAnalytics {
     const grouped = (by: (event: UsageEvent) => string) => {
       const groups = new Map<string, UsageEvent[]>()
       for (const event of events) { const name = by(event); const group = groups.get(name) ?? []; group.push(event); groups.set(name, group) }
-      return [...groups.values()]
+      return groups
     }
+    const byDay = grouped((event) => key(event.at))
     return {
       totals: usageTotals(events), unallocated: usageTotals(matched.filter((event) => event.precision === 'session')), scan: this.status(),
-      days: days.map((day) => ({ day, ...usageTotals(events.filter((event) => event.precision === 'request' && key(event.at) === day)) })),
-      models: grouped((event) => JSON.stringify([event.agent, event.model])).flatMap((group) => group[0] ? [{ agent: group[0].agent, model: group[0].model, ...usageTotals(group) }] : []).sort((a, b) => b.input + b.output - a.input - a.output),
-      accounts: grouped((event) => JSON.stringify([event.agent, event.account, event.identity])).flatMap((group) => group[0] ? [{ agent: group[0].agent, account: group[0].account, identity: group[0].identity, ...usageTotals(group) }] : []).sort((a, b) => b.input + b.output - a.input - a.output),
-      sessions: grouped((event) => JSON.stringify([event.agent, event.session])).flatMap((group) => group[0] ? [{ agent: group[0].agent, session: group[0].session, cwd: group[0].cwd, at: Math.max(...group.map((event) => event.at)), ...usageTotals(group) }] : []).sort((a, b) => b.at - a.at).slice(0, 100)
+      days: days.map((day) => ({ day, ...usageTotals(byDay.get(day) ?? []) })),
+      models: [...grouped((event) => JSON.stringify([event.agent, event.model])).values()].flatMap((group) => group[0] ? [{ agent: group[0].agent, model: group[0].model, ...usageTotals(group) }] : []).sort((a, b) => b.input + b.output - a.input - a.output),
+      accounts: [...grouped((event) => JSON.stringify([event.agent, event.account, event.identity])).values()].flatMap((group) => group[0] ? [{ agent: group[0].agent, account: group[0].account, identity: group[0].identity, ...usageTotals(group) }] : []).sort((a, b) => b.input + b.output - a.input - a.output),
+      sessions: [...grouped((event) => JSON.stringify([event.agent, event.session])).values()].flatMap((group) => group[0] ? [{ agent: group[0].agent, session: group[0].session, cwd: group[0].cwd, at: Math.max(...group.map((event) => event.at)), ...usageTotals(group) }] : []).sort((a, b) => b.at - a.at).slice(0, 100)
     }
   }
 }

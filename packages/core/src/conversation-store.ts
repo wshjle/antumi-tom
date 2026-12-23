@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import { AgentKind, AgentProfile, ChatContextUse, Conversation, ConversationChannel, ConversationMessage, ConversationStage, ProviderRoute, TaskSource } from '@antumi/protocol'
+import { isSqliteBusy } from './sqlite-busy'
 
 const lastEnded = (column: string) => `(SELECT ${column} FROM conversation_stages
   WHERE conversation_id = conversations.id AND ended_at IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1)`
@@ -87,13 +88,24 @@ function message(row: Record<string, unknown>): ConversationMessage {
 
 export class ConversationStore {
   private readonly db: DatabaseSync
+  private readonly pendingChatOffsets = new Map<string, number>()
+  private chatOffsetRetry: NodeJS.Timeout | null = null
+  private readonly pendingChatOptions = new Map<string, ChatOptions[]>()
+  private chatOptionsRetry: NodeJS.Timeout | null = null
+  private readonly pendingStageContexts = new Map<string, string>()
+  private stageContextRetry: NodeJS.Timeout | null = null
 
   constructor(file: string, private readonly now: () => number = Date.now) {
     this.db = new DatabaseSync(file)
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON')
   }
 
-  close(): void { this.db.close() }
+  close(): void {
+    if (this.chatOffsetRetry) clearTimeout(this.chatOffsetRetry)
+    if (this.chatOptionsRetry) clearTimeout(this.chatOptionsRetry)
+    if (this.stageContextRetry) clearTimeout(this.stageContextRetry)
+    this.db.close()
+  }
 
   list(): Conversation[] {
     return this.db.prepare(`${SELECT} ORDER BY updated_at DESC`).all().map(conversation)
@@ -306,6 +318,13 @@ export class ConversationStore {
   }
 
   chatOptions(id: string): ChatOptions {
+    const stored = this.storedChatOptions(id)
+    // A write waiting for a lock is already the answer callers should see.
+    const queued = this.pendingChatOptions.get(id)
+    return queued ? queued.reduce((merged, patch) => ({ ...merged, ...patch }), stored) : stored
+  }
+
+  private storedChatOptions(id: string): ChatOptions {
     const row = this.db.prepare('SELECT chat_options FROM conversations WHERE id = ?').get(id)
     try {
       return ChatOptions.parse(JSON.parse(String(row?.chat_options ?? '{}')))
@@ -315,7 +334,49 @@ export class ConversationStore {
   }
 
   setChatOptions(id: string, patch: ChatOptions): void {
-    this.db.prepare('UPDATE conversations SET chat_options = ? WHERE id = ?').run(JSON.stringify({ ...this.chatOptions(id), ...patch }), id)
+    const queued = this.pendingChatOptions.get(id)
+    if (queued) {
+      queued.push(patch)
+      return
+    }
+    try {
+      this.writeChatOptions(id, patch)
+    } catch (error) {
+      if (!isSqliteBusy(error)) throw error
+      this.pendingChatOptions.set(id, [patch])
+      if (!this.chatOptionsRetry) this.retryChatOptions()
+    }
+  }
+
+  private writeChatOptions(id: string, patch: ChatOptions): void {
+    const before = this.storedChatOptions(id)
+    this.db.prepare('UPDATE conversations SET chat_options = ? WHERE id = ?')
+      .run(JSON.stringify({ ...before, ...patch }), id)
+  }
+
+  private retryChatOptions(): void {
+    this.chatOptionsRetry = setTimeout(() => {
+      this.chatOptionsRetry = null
+      for (const [id, patches] of this.pendingChatOptions) {
+        let busy = false
+        for (const patch of patches) {
+          try {
+            this.writeChatOptions(id, patch)
+          } catch (error) {
+            if (isSqliteBusy(error)) {
+              busy = true
+              break
+            }
+            console.error('[antumi-core] saving chat options failed:', error)
+          }
+        }
+        if (busy) {
+          this.retryChatOptions()
+          break
+        }
+        this.pendingChatOptions.delete(id)
+      }
+    }, 1000).unref()
   }
 
   recordWorkEnd(id: string, at: number): void {
@@ -376,13 +437,68 @@ export class ConversationStore {
   }
 
   setChatOffset(id: string, offset: number): void {
-    this.db.prepare('UPDATE conversation_stages SET chat_offset = MAX(chat_offset, ?) WHERE id = ?').run(offset, id)
+    try {
+      this.db.prepare('UPDATE conversation_stages SET chat_offset = MAX(chat_offset, ?) WHERE id = ?').run(offset, id)
+      this.pendingChatOffsets.delete(id)
+    } catch (error) {
+      if (!isSqliteBusy(error)) throw error
+      this.pendingChatOffsets.set(id, Math.max(this.pendingChatOffsets.get(id) ?? 0, offset))
+      if (!this.chatOffsetRetry) this.retryChatOffsets()
+    }
+  }
+
+  private retryChatOffsets(): void {
+    this.chatOffsetRetry = setTimeout(() => {
+      this.chatOffsetRetry = null
+      for (const [id, offset] of this.pendingChatOffsets) {
+        try {
+          this.db.prepare('UPDATE conversation_stages SET chat_offset = MAX(chat_offset, ?) WHERE id = ?').run(offset, id)
+        } catch (error) {
+          if (isSqliteBusy(error)) {
+            this.retryChatOffsets()
+            break
+          }
+          console.error('[antumi-core] saving chat offset failed:', error)
+        }
+        this.pendingChatOffsets.delete(id)
+      }
+    }, 1000).unref()
   }
 
   setStageContext(id: string, context: ChatContextUse | null): boolean {
     const value = JSON.stringify(context)
-    return this.db.prepare('UPDATE conversation_stages SET context_usage = ? WHERE id = ? AND context_usage IS NOT ?')
-      .run(value, id, value).changes > 0
+    try {
+      const changed = this.db.prepare('UPDATE conversation_stages SET context_usage = ? WHERE id = ? AND context_usage IS NOT ?')
+        .run(value, id, value).changes > 0
+      // This newer value has landed, so a queued older one must not overwrite it later.
+      this.pendingStageContexts.delete(id)
+      return changed
+    } catch (error) {
+      if (!isSqliteBusy(error)) throw error
+      this.pendingStageContexts.set(id, value)
+      if (!this.stageContextRetry) this.retryStageContexts()
+      // It will be saved; the caller only uses this to decide whether to announce a change.
+      return true
+    }
+  }
+
+  private retryStageContexts(): void {
+    this.stageContextRetry = setTimeout(() => {
+      this.stageContextRetry = null
+      for (const [id, value] of this.pendingStageContexts) {
+        try {
+          this.db.prepare('UPDATE conversation_stages SET context_usage = ? WHERE id = ? AND context_usage IS NOT ?')
+            .run(value, id, value)
+        } catch (error) {
+          if (isSqliteBusy(error)) {
+            this.retryStageContexts()
+            break
+          }
+          console.error('[antumi-core] saving chat context failed:', error)
+        }
+        this.pendingStageContexts.delete(id)
+      }
+    }, 1000).unref()
   }
 
   // SQL NULL has not been rebuilt yet; JSON null has been read and has no reported usage.

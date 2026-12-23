@@ -2,28 +2,59 @@ import { describe, expect, it } from 'vitest'
 import type { Rectangle } from 'electron'
 import { WindowSlot, type SlotWindow } from './window-slot'
 
-function fakeWindow(): SlotWindow & { views: { setBounds(bounds: Rectangle): void; setVisible(visible: boolean): void }[]; sent: [string, unknown][]; focused: () => number; close(): void } {
+function fakeWindow(): SlotWindow & {
+  views: { setBounds(bounds: Rectangle): void; setVisible(visible: boolean): void }[]
+  sent: [string, unknown][]
+  focused: () => number
+  close(): void
+  destroy(): void
+  destroyContents(): void
+} {
   const views: { setBounds(bounds: Rectangle): void; setVisible(visible: boolean): void }[] = []
   const sent: [string, unknown][] = []
   let focused = 0
+  let destroyed = false
+  let contentsDestroyed = false
   const onClosed: (() => void)[] = []
-  const window: SlotWindow = {
-    isDestroyed: () => false,
-    contentView: {
-      get children() { return views },
-      addChildView(view) { views.push(view) },
-      removeChildView(view) {
-        const index = views.indexOf(view)
-        if (index >= 0) views.splice(index, 1)
-      }
+  const webContents: SlotWindow['webContents'] = {
+    isDestroyed: () => contentsDestroyed,
+    send(channel, payload) {
+      if (contentsDestroyed) throw new TypeError('Object has been destroyed')
+      sent.push([channel, payload])
     },
-    webContents: {
-      send(channel, payload) { sent.push([channel, payload]) },
-      focus() { focused += 1 }
+    focus() {
+      if (contentsDestroyed) throw new TypeError('Object has been destroyed')
+      focused += 1
+    }
+  }
+  const contentView: SlotWindow['contentView'] = {
+    get children() { return views },
+    addChildView(view) { views.push(view) },
+    removeChildView(view) {
+      const index = views.indexOf(view)
+      if (index >= 0) views.splice(index, 1)
+    }
+  }
+  const window: SlotWindow = {
+    isDestroyed: () => destroyed,
+    get contentView() {
+      if (destroyed) throw new TypeError('Object has been destroyed')
+      return contentView
+    },
+    get webContents() {
+      if (destroyed) throw new TypeError('Object has been destroyed')
+      return webContents
     },
     once(_event, listener) { onClosed.push(listener) }
   }
-  return Object.assign(window, { views, sent, focused: () => focused, close: () => { for (const listener of onClosed.splice(0)) listener() } })
+  return Object.assign(window, {
+    views,
+    sent,
+    focused: () => focused,
+    close: () => { for (const listener of onClosed.splice(0)) listener() },
+    destroy: () => { destroyed = true; contentsDestroyed = true },
+    destroyContents: () => { contentsDestroyed = true }
+  })
 }
 
 function page(bounds: Rectangle | null = null) {
@@ -142,6 +173,87 @@ describe('window slot', () => {
     expect(main.sent).toEqual([['antumi:browser-shortcut', { kind: 'toggle-files' }]])
     slot.focusApp()
     expect(browser.focused()).toBe(1)
+  })
+
+  it('ignores focus and renderer sends once a closing window or its webContents is destroyed', () => {
+    const slot = new WindowSlot()
+    const main = fakeWindow()
+    const browser = fakeWindow()
+    slot.attachWindow(main)
+    slot.show(browser, 'tab', page(), null)
+
+    // Detaching a standalone browser window can destroy its webContents and blur the view before closed fires.
+    browser.destroyContents()
+    expect(() => slot.sendToRenderer('antumi:browser-focused', { tabId: 'tab', focused: false })).not.toThrow()
+    expect(() => slot.focusApp()).not.toThrow()
+    expect(main.sent).toEqual([])
+    expect(main.focused()).toBe(0)
+
+    // Shortcuts still reach the live main window while the host window is torn down.
+    browser.destroy()
+    expect(() => slot.sendToRenderer('antumi:browser-focused', { tabId: 'tab', focused: false })).not.toThrow()
+    slot.sendToRenderer('antumi:browser-shortcut', { kind: 'toggle-files' })
+    expect(main.sent).toEqual([['antumi:browser-shortcut', { kind: 'toggle-files' }]])
+
+    // When main's webContents or window is destroyed before closed runs, shortcuts fall back only to a live host and never throw.
+    const other = fakeWindow()
+    slot.show(other, 'tab', page(), null)
+    main.destroyContents()
+    slot.sendToRenderer('antumi:browser-shortcut', { kind: 'toggle-terminal' })
+    expect(other.sent).toEqual([['antumi:browser-shortcut', { kind: 'toggle-terminal' }]])
+    main.destroy()
+    slot.sendToRenderer('antumi:browser-shortcut', { kind: 'toggle-files' })
+    expect(other.sent).toEqual([
+      ['antumi:browser-shortcut', { kind: 'toggle-terminal' }],
+      ['antumi:browser-shortcut', { kind: 'toggle-files' }]
+    ])
+    other.destroy()
+    expect(() => slot.sendToRenderer('antumi:browser-shortcut', { kind: 'toggle-terminal' })).not.toThrow()
+    expect(() => slot.focusApp()).not.toThrow()
+  })
+
+  it('re-parks a live tab in the main window when a destroyed standalone window emits closed', () => {
+    const slot = new WindowSlot()
+    const main = fakeWindow()
+    const browser = fakeWindow()
+    const view = page()
+    slot.attachWindow(main)
+    slot.rest(view)
+    slot.setBounds(browser, { x: 0, y: 0, width: 800, height: 600 })
+    slot.show(browser, 'tab', view, null)
+    expect([main.views, browser.views, view.visible]).toEqual([[], [view], true])
+
+    // Electron marks a closing window destroyed before emitting closed.
+    browser.destroy()
+    browser.close()
+    expect(slot.shownTabId()).toBeNull()
+    expect([main.views, view.visible]).toEqual([[view], false])
+  })
+
+  it('keeps an awake tab painting out of window and ignores stale closed from a previous host', () => {
+    const slot = new WindowSlot()
+    const main = fakeWindow()
+    const first = fakeWindow()
+    const second = fakeWindow()
+    const view = page()
+    slot.attachWindow(main)
+    slot.rest(view)
+    slot.setBounds(first, { x: 0, y: 0, width: 800, height: 600 })
+    slot.setBounds(second, { x: 0, y: 0, width: 800, height: 600 })
+    slot.show(first, 'tab', view, null)
+    slot.show(second, 'tab', view, null)
+
+    // A delayed closed event from the previous host must not clear the current host.
+    first.destroy()
+    first.close()
+    expect(slot.shownTabId()).toBe('tab')
+    expect(second.views).toEqual([view])
+
+    slot.wake(view)
+    second.destroy()
+    second.close()
+    expect(slot.shownTabId()).toBeNull()
+    expect([main.views, view.visible]).toEqual([[], true])
   })
 
   it('drops the page when its window closes, not when the main window does', () => {

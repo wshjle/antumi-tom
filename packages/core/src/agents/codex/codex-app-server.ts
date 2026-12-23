@@ -3,11 +3,12 @@ import type { ModelTokens, WorkFailureReason } from '@antumi/protocol'
 import { z } from 'zod'
 import { browserToolKind, ChatPermissionMode, CODEX_IMAGE_GENERATION, CODEX_IMAGE_VIEW, CONTEXT_COMPACTED, hasLeadingChatReference, knownAntumiToolName, RESERVED_MCP_SERVER_NAME, takeImageMarkers, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatQuestion, type ChatReference, type ChatTodo, type ChatToolStatus, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
 import { choiceDecisions, codexAnswerAllows, codexChoiceOf, codexChoices, type CodexChoice } from '../../approval-choices'
+import { wrappedShellScript } from '../../command-rules'
 import { describeBrowserTool, showBrowserInput } from '../../browser-tools'
 import { keepImageBlocks, markKeptImages, stripImageBytes } from '../../image-frames'
 import { buildElicitationFormContent, parseElicitationQuestions, readElicitationFormAnswers } from '../../mcp-elicitation'
 import { AntumiRequests } from '../../antumi-requests'
-import { messageText, steerRefusedText, type ChatAnswer, type ChatDriver, type ChatImageFile, type ChatOutgoing, type ChatPreferences, type ChatRecord, type ChatStageOptions, type StageMessage } from '../../chat-driver'
+import { messageText, QUESTION_REPLY_PREFIX, steerRefusedText, type ChatAnswer, type ChatDriver, type ChatImageFile, type ChatOutgoing, type ChatPreferences, type ChatRecord, type ChatStageOptions, type StageMessage } from '../../chat-driver'
 import { ChatItems, clip, type UsageLimitHit } from '../../chat-items'
 import { ChatQueue } from '../../chat-queue'
 import { StageState } from '../../chat-stage-state'
@@ -421,27 +422,13 @@ function shellWords(line: string): string[] | null {
   return words
 }
 
-const POSIX_SHELL = /^(?:\S*\/)?(?:bash|zsh|sh)$/
-// Read with POSIX quoting, an unquoted C:\x\cmd.exe loses its backslashes; the name still ends it.
-const POWERSHELL = /(?:^|[^a-z])(?:pwsh|powershell)(?:\.exe)?$/i
-const CMD = /(?:^|[^a-z])cmd(?:\.exe)?$/i
-
 // `/bin/zsh -lc 'cat x'` is how Codex runs `cat x`, quoting the script whichever way suits it (not
 // at all, in single quotes, in double quotes, or both run together); on Windows it is
 // `powershell.exe -NoProfile -Command 'cat x'` or `cmd.exe /c cat x`. The script is what the user
 // reads.
 export function unwrapShell(command: string): string {
   const words = shellWords(command)
-  if (!words || words.length < 3) return command
-  const [shell = '', ...rest] = words
-  const script = rest.at(-1)
-  const flags = rest.slice(0, -1).map((flag) => flag.toLowerCase())
-  const last = flags.at(-1)
-  const wrapped = POSIX_SHELL.test(shell) ? flags.length === 1 && (last === '-lc' || last === '-c')
-    : POWERSHELL.test(shell) ? (last === '-command' || last === '-c') && flags.slice(0, -1).every((flag) => /^-(?:nologo|noprofile|noninteractive)$/.test(flag))
-      : CMD.test(shell) ? last === '/c' && flags.every((flag) => /^\/[dsc]$/.test(flag))
-        : false
-  return wrapped && script ? script : command
+  return (words && wrappedShellScript(words)) || command
 }
 
 type CommandAction = NonNullable<Item['commandActions']>[number]
@@ -530,13 +517,12 @@ function plainQuestions(questions: ReadonlyArray<{ title: string; options?: stri
   return questions.map((question) => [question.title, ...(question.options ?? []).map((option) => `- ${option}`)].join('\n')).join('\n\n').trim()
 }
 
-// The answer as the message Codex takes it in: the choice alone for one question, each under its
-// question for several. A reply typed once for all of them goes once.
+// Include the question so Codex can identify the card even when options repeat across cards.
 function replyText(questions: readonly ChatQuestion[], answers: Readonly<Record<string, string[]>>): string {
-  const each = questions.map((question) => ({ question: question.question, answer: (answers[question.id] ?? []).join('；') }))
-  const single = new Set(each.map((one) => one.answer))
-  if (each.length === 1 || single.size === 1) return each[0]?.answer ?? ''
-  return each.filter((one) => one.answer).map((one) => `${one.question}\n→ ${one.answer}`).join('\n\n')
+  return questions.map((question) => {
+    const answer = (answers[question.id] ?? []).join('；')
+    return answer ? `${question.question}\n→ ${answer}` : ''
+  }).filter(Boolean).join('\n\n')
 }
 
 // Codex's refusal to open a thread another process is writing.
@@ -615,6 +601,10 @@ export class CodexAppServer implements ChatDriver {
   private sandbox: Sandbox | null = null
   // Whether the thread runs in Codex's plan mode, as the last turn set it or the thread reports.
   private planning = false
+  // Whether Codex's thread itself is in plan mode, as the last turn sent or Codex reported: apart
+  // from planning, which a mode picked shows at once, as leaving plan mode takes the next turn
+  // stating default outright. Unknown on a resumed thread, which so states its mode once.
+  private threadPlanning = false
   // Rate limits reported since the host last took them.
   private usage: UsageReport | null = null
   // What Codex said when the running turn hit the plan's usage limit, until the turn ends.
@@ -1092,7 +1082,7 @@ export class CodexAppServer implements ChatDriver {
     // Plan mode is set on each turn in it, and left once on the next turn out of it. Its settings
     // name the model outright, which the mode then takes over the turn's own.
     const model = this.chosen.model ?? this.model ?? this.catalog.find((entry) => entry.isDefault)?.id
-    const collaboration = (plan || this.planning) && model
+    const collaboration = (plan || this.threadPlanning) && model
       ? { collaborationMode: { mode: plan ? PLAN_MODE : 'default', settings: { model, reasoning_effort: this.chosen.effort ?? this.effort ?? null, developer_instructions: null } } }
       : {}
     return {
@@ -1187,6 +1177,7 @@ export class CodexAppServer implements ChatDriver {
         this.sandbox = sandboxName(thread.data.sandbox?.type) ?? this.sandbox
         // A thread opened for a plan-mode start is not in plan mode until its first turn says so.
         this.planning = thread.data.collaborationMode ? thread.data.collaborationMode.mode === PLAN_MODE : this.chosen.permissionMode === PLAN_MODE
+        this.threadPlanning = thread.data.collaborationMode ? thread.data.collaborationMode.mode === PLAN_MODE : Boolean(this.options.resume)
       } else if (!thread.success) {
         this.startError = error ?? 'Codex did not open a thread'
       }
@@ -1343,7 +1334,7 @@ export class CodexAppServer implements ChatDriver {
         this.sandbox = sandboxName(sandboxPolicy?.type) ?? this.sandbox
         if (model) this.model = model
         if (effort !== undefined) this.effort = effort
-        if (collaborationMode) this.planning = collaborationMode.mode === PLAN_MODE
+        if (collaborationMode) this.planning = this.threadPlanning = collaborationMode.mode === PLAN_MODE
         return
       }
       case 'account/rateLimits/updated': {
@@ -1823,8 +1814,8 @@ export class CodexAppServer implements ChatDriver {
   }
 
   private sent(frame: Frame, at: number, ref: string | undefined, images: readonly ChatImage[], strict = false, out?: Extract<ChatRecord, { dir: 'out' }>): void {
-    // Whatever the user says next answers, or passes over, what was asked in passing.
-    if (frame.method === 'turn/start' || frame.method === 'turn/steer') {
+    // A card reply already closed its own question. Only a regular message passes over the rest.
+    if ((frame.method === 'turn/start' || frame.method === 'turn/steer') && !ref?.startsWith(QUESTION_REPLY_PREFIX)) {
       for (const requestId of [...this.asks.keys()]) this.closeAsk(requestId, null, at)
     }
     if (frame.method !== undefined && frame.id !== undefined) {
@@ -1925,7 +1916,7 @@ export class CodexAppServer implements ChatDriver {
   // carries the plan out, and the conversation goes on in that mode. Read off the frame, so a
   // stage rebuilt from its log comes out the same.
   private turnMode(params: z.infer<typeof TurnParams>, at: number): void {
-    if (params.collaborationMode) this.planning = params.collaborationMode.mode === PLAN_MODE
+    if (params.collaborationMode) this.planning = this.threadPlanning = params.collaborationMode.mode === PLAN_MODE
     const plans = [...this.pending].filter(([, pending]) => pending.kind === 'plan').map(([requestId]) => requestId)
     if (plans.length === 0) return
     const mode = this.planning ? PLAN_MODE : codexMode(params.approvalPolicy, sandboxName(params.sandboxPolicy?.type))
@@ -2016,6 +2007,7 @@ export class CodexAppServer implements ChatDriver {
     for (const [requestId, pending] of [...this.pending]) {
       if (pending.kind === 'plan') this.resolve(requestId, 'cancelled', null, at)
     }
+    for (const requestId of this.asks.keys()) this.closeAsk(requestId, null, at)
     this.antumi.cancelAll(at)
     this.exited = true
     const plain = stripAnsi(stderr)

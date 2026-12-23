@@ -2450,14 +2450,14 @@ describe('ConversationService', () => {
     expect(service.get(created.id).chat).toMatchObject({ turn: 'running', request: { requestId: 'async:call_1', kind: 'question', title: '可以提交吗？', open: 1, async: true } })
 
     await service.respond(created.id, 'async:call_1', { decision: 'allow', answers: { q1: ['可以'] } })
-    expect(daemon.written(sessionId).at(-1)).toMatchObject({ method: 'turn/steer', params: { input: [{ type: 'text', text: '可以' }], expectedTurnId: 'turn-1' } })
+    expect(daemon.written(sessionId).at(-1)).toMatchObject({ method: 'turn/steer', params: { input: [{ type: 'text', text: '可以提交吗？\n→ 可以' }], expectedTurnId: 'turn-1' } })
     expect(service.get(created.id).chat?.request).toBeUndefined()
 
     daemon.emit(sessionId, asked('call_2'))
     daemon.emit(sessionId, { method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-1', status: 'completed' } } })
     expect(service.get(created.id).chat).toMatchObject({ turn: 'idle', request: { requestId: 'async:call_2', async: true } })
     await service.respond(created.id, 'async:call_2', { decision: 'allow', answers: { q1: ['先不要'] } })
-    expect(daemon.written(sessionId).at(-1)).toMatchObject({ method: 'turn/start', params: { input: [{ type: 'text', text: '先不要' }] } })
+    expect(daemon.written(sessionId).at(-1)).toMatchObject({ method: 'turn/start', params: { input: [{ type: 'text', text: '可以提交吗？\n→ 先不要' }] } })
   })
 
   it('drops a chat stage that fails to start, leaving nothing to resume', async () => {
@@ -2541,6 +2541,11 @@ describe('ConversationService', () => {
     const created = await service.create('claude', [])
     expect(parseProcessOwner(daemon.spawns.at(-1)?.env?.[PROCESS_OWNER_ENV] ?? ''))
       .toEqual({ kind: 'conversation', id: created.id, stageId: service.stages(created.id)[0]!.id })
+  })
+
+  it.skipIf(process.platform === 'win32')('starts its agent on core\'s PATH, which a daemon started earlier may lack', async () => {
+    await service.create('claude', [])
+    expect(daemon.spawns.at(-1)?.env?.PATH).toBe(process.env.PATH)
   })
 
   it('offers a new chat the models the agent listed last, after a restart too, and starts with one picked', async () => {

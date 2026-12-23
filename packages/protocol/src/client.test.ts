@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { RpcError, createRpcClient } from './client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { RpcError, connectRpc, createRpcClient } from './client'
+import { PROTOCOL_VERSION } from './rpc'
 
 describe('createRpcClient', () => {
   it('resolves results and rejects errors by request id', async () => {
@@ -53,5 +54,48 @@ describe('createRpcClient', () => {
     client.on('system.environmentChanged', ({ environment }) => seen.push(environment))
     client.receive(JSON.stringify({ jsonrpc: '2.0', method: 'system.environmentChanged', params: { environment } }))
     expect(seen).toEqual([expected])
+  })
+})
+
+class FakeSocket {
+  static opened: FakeSocket[] = []
+  onopen: (() => void) | null = null
+  onclose: (() => void) | null = null
+  onmessage: ((event: { data: string }) => void) | null = null
+  readonly sent: string[] = []
+  readonly close = vi.fn()
+  constructor() { FakeSocket.opened.push(this) }
+  send(frame: string): void { this.sent.push(frame) }
+}
+
+describe('connectRpc', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+    FakeSocket.opened = []
+  })
+
+  it.each([false, true])('closes a silent connection within the deadline (opened: %s)', async (opened) => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', FakeSocket)
+    const connecting = connectRpc('ws://127.0.0.1:1/')
+    const socket = FakeSocket.opened[0]!
+    if (opened) socket.onopen?.()
+    const failure = expect(connecting).rejects.toThrow(opened ? 'system.hello timed out' : 'Antumi core connection timed out')
+    await vi.advanceTimersByTimeAsync(15_000)
+    await failure
+    expect(socket.close).toHaveBeenCalledOnce()
+  })
+
+  it('fails calls made after the connection closed instead of waiting for ever', async () => {
+    vi.stubGlobal('WebSocket', FakeSocket)
+    const connecting = connectRpc('ws://127.0.0.1:1/')
+    const socket = FakeSocket.opened[0]!
+    socket.onopen?.()
+    const hello = JSON.parse(socket.sent[0]!)
+    socket.onmessage?.({ data: JSON.stringify({ jsonrpc: '2.0', id: hello.id, result: { protocolVersion: PROTOCOL_VERSION, serverVersion: 'test' } }) })
+    const connection = await connecting
+    socket.onclose?.()
+    await expect(connection.call('tasks.list', {})).rejects.toThrow('connection closed')
   })
 })

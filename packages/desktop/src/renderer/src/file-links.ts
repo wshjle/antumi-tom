@@ -69,7 +69,7 @@ export function linkTarget(href: string): LinkTarget | null {
     } catch {
       return null
     }
-  } else if (href.startsWith('#') || (/^[a-z][a-z\d+.-]*:(?!\d+(?::\d+)?$)/i.test(href) && !/^[a-z]:[\\/]/i.test(href))) {
+  } else if (href.startsWith('#') || (/^[a-z][a-z\d+.-]*:(?!\d+(?::\d+)?$)/i.test(href) && !/^[a-z]:(?:[\\/]|%5c)/i.test(href))) {
     // A scheme, unless it is a drive letter or the colon only starts a line number (a.ts:12).
     return null
   }

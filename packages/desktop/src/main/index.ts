@@ -22,6 +22,7 @@ import { AppBackend } from './app-backend'
 import { BackendLocation } from '../shared/backend-location'
 import { popupWindowOptions, RequestPopup } from './request-popup'
 import { defaultIslandMode, islandDisplay } from './popup-placement'
+import { keepActualSize } from './fixed-zoom'
 import { PanelWindows, parseDockPayload, parseHandoff, parsePanelCommands, parsePanelKind } from './panel-windows'
 import { panelWindowBounds, panelWindowHash, type PanelKind } from '../shared/panel-window'
 import { PanelBrowserContext, PanelQuote, PanelReceipt } from '../shared/panel-window'
@@ -387,6 +388,7 @@ function revealMainWindow(target?: unknown, allowInstall = true): void {
 
 const requestPopup = new RequestPopup(() => {
   const win = new BrowserWindow(popupWindowOptions(PRELOAD))
+  keepActualSize(win.webContents)
   loadRenderer(win, 'request-popup')
   return win
 })
@@ -394,6 +396,7 @@ const requestPopup = new RequestPopup(() => {
 const desktopPet = new DesktopPetWindow({
   create: () => {
     const win = new BrowserWindow(desktopPetWindowOptions(PRELOAD))
+    keepActualSize(win.webContents)
     loadRenderer(win, 'desktop-pet')
     return win
   },
@@ -608,7 +611,11 @@ ipcMain.handle('antumi:wallpaper-clear', async (event) => {
   return wallpaperStore.clear().then(() => true, () => false)
 })
 
-ipcMain.handle('antumi:core-endpoint', () => backend.coreEndpoint())
+ipcMain.handle('antumi:core-endpoint', () => {
+  // Not while an update stops core to replace its files.
+  if (updater?.current().status !== 'installing') backend.restoreCore()
+  return backend.coreEndpoint()
+})
 
 // Where the backend runs, and the choice of it for the next start: the app talks to one backend
 // for as long as it runs, so a new choice restarts it.
@@ -1177,7 +1184,7 @@ void app.whenReady().then(async () => {
       mirror: files ? async (local: string) => { const put = await files.put(local, 'downloads'); return put.kind === 'ok' ? put.path : null } : null
     }
   }
-  void backend.start().then(browserServer).catch(() => null).then((remote) => startBrowserHost(slot, backend.browserHostFile(), confirmLeavePage, remote).then(
+  void backend.start().then(browserServer).catch(() => null).then((remote) => startBrowserHost(slot, backend.browserHostFile(), confirmLeavePage, remote, uiText).then(
     (host) => {
       browserHost = host
       backend.browserHostStarted(host.server)
@@ -1190,9 +1197,9 @@ void app.whenReady().then(async () => {
     OLD_DAEMON_CHECK_MS
   ).unref()
   app.on('activate', () => {
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      revealMainWindow()
-    }
+    // A dock click brings the window back as a second launch does, whichever space it was left on;
+    // startup makes the first one.
+    if (mainWindowInitialized && !appQuitting) revealMainWindow()
   })
 })
 

@@ -82,7 +82,7 @@ function MentionOption({ entry, id, active, onHover, onPick }: {
 // one picked in as a mention, its icon and short name, written out for the agent as the message goes
 // (see writeMentions); Tab on a folder opens it to pick inside, and elsewhere picks too; Esc puts
 // the list away until the text changes.
-export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent, conversationId, draft }: {
+export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent, conversationId, draft, input: externalInput, suppressed = false }: {
   conversationId?: string
   draft?: RpcParams<'conversations.mentionTargets'>
   value: MentionedText
@@ -92,6 +92,8 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
   roots: readonly string[]
   cwd: string | null
   agent: AgentKind | null
+  input?: RefObject<EditorView | null>
+  suppressed?: boolean
 }): {
   menu: ReactNode
   inputProps: InputProps
@@ -100,7 +102,8 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
 } {
   const listId = useId()
   const { text } = value
-  const input = useRef<EditorView>(null)
+  const fallbackInput = useRef<EditorView>(null)
+  const input = externalInput ?? fallbackInput
   const [caret, setCaret] = useState(() => text.length)
   // Where the caret goes once a pick's text is in the input.
   const placed = useRef<number | null>(null)
@@ -157,7 +160,7 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
   }, [value])
 
   useEffect(() => {
-    if (query === null || !rpc || !rootsKey || !fileMentions) return
+    if (suppressed || query === null || !rpc || !rootsKey || !fileMentions) return
     let current = true
     const timer = setTimeout(() => {
       // Not through perform: a failed search only offers nothing.
@@ -170,9 +173,9 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
       current = false
       clearTimeout(timer)
     }
-  }, [query, rootsKey, rpc, fileMentions])
+  }, [suppressed, query, rootsKey, rpc, fileMentions])
 
-  const asking = query !== null
+  const asking = !suppressed && query !== null
   useEffect(() => {
     if (!asking || !rpc || projects !== null) return
     let current = true
@@ -239,7 +242,7 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
   const selectedGroup = tabs.some((tab) => tab.id === group) && group !== null ? group : fallback
   const shown = entries[selectedGroup]
   const loading = tabs.find((tab) => tab.id === selectedGroup)?.loading ?? false
-  const open = range !== null && text !== closedAt
+  const open = !suppressed && range !== null && text !== closedAt
   const active = Math.min(highlight, Math.max(0, shown.length - 1))
   useEffect(() => setHighlight(0), [query])
   useEffect(() => {

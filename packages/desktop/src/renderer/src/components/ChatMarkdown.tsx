@@ -2,9 +2,10 @@ import { t, tr } from '../i18n'
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import katex from 'katex'
-import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown'
+import Markdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
 import { protectMathInMarkdown, remarkPlugins, splitCarouselSlides } from '../markdown-syntax'
+import { languageOf, textOf, type HastElement } from '../markdown-code-block'
 import { remarkChatLinks } from '../markdown-links'
 import { perform, showError, useCore, useFindFileSupported } from '../core-store'
 import { canBrowseLocalFiles, canRevealFile, revealFile } from '../desktop-bridge'
@@ -150,20 +151,12 @@ function ReplyImage({ src, alt }: { src?: string; alt?: string }) {
   return <>{alt}</>
 }
 
-type HastElement = NonNullable<ExtraProps['node']>
-type HastChild = HastElement['children'][number]
-
 // Code is coloured by its fence's language; one highlight.js does not know stays plain.
 const rehypePlugins = [rehypeHighlight]
 const chatRemarkPlugins = [...remarkPlugins, remarkChatLinks]
 
 // Whether the text is final: a reply still streaming draws no diagram, it would redraw at every delta.
 const ChatSettled = createContext(true)
-
-function textOf(node: HastElement | HastChild): string {
-  if (node.type === 'text') return node.value
-  return 'children' in node ? node.children.map(textOf).join('') : ''
-}
 
 // Blocks show their own linked images; a paragraph or list item looks only at its inline content.
 const BLOCKS = new Set(['p', 'ul', 'ol', 'pre', 'blockquote', 'table', 'div'])
@@ -195,12 +188,6 @@ function urlTransform(url: string, windowsPaths: boolean): string {
     return windowsPaths ? url.replace(/^\/(?=[a-z](?::|%3a)[\\/])/i, '') : url
   }
   return kind === 'app' ? url : defaultUrlTransform(url)
-}
-
-function languageOf(code: HastElement | undefined): string | null {
-  const classes = code?.properties.className
-  const fence = Array.isArray(classes) ? classes.map(String).find((name) => name.startsWith('language-')) : undefined
-  return fence ? fence.slice('language-'.length) : null
 }
 
 // Raw HTML in a reply stays text (react-markdown does not render it without rehype-raw). A web link
@@ -236,7 +223,8 @@ const components: Components = {
     const language = languageOf(code)
     const text = code ? textOf(code) : ''
     const command = blockCommand(language, text)
-    if (language === 'mermaid') return <SettledDiagram source={text} code={<pre {...props} />} />
+    const source = text.replace(/\n$/, '')
+    if (language === 'mermaid') return <SettledDiagram source={source} code={<pre {...props} />} />
     if (language === 'carousel') return <SettledCarousel source={text} code={<pre {...props} />} />
     if (language === 'math' || language === 'latex') return <SettledMath source={text} language={language} code={<pre {...props} />} />
     return (
@@ -245,7 +233,7 @@ const components: Components = {
           <span className="chat-code-language">{language ?? ''}</span>
           <span className="chat-code-actions">
             {command && <ChatCodeRun command={command} />}
-            <CopyButton text={text.replace(/\n$/, '')} label={t('ChatContextMenu.copyCode')} />
+            <CopyButton text={source} label={t('ChatContextMenu.copyCode')} />
           </span>
         </div>
         <pre className="code__pre" {...props} />

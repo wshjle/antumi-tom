@@ -269,7 +269,7 @@ describe('CodexAppServer questions asked in passing', () => {
   it('answers with a message of what was chosen, and puts a question aside with none', () => {
     const { driver, answer } = running()
     answer(asked('call_1', [commit]))
-    expect(driver.replyByMessage('async:call_1', { decision: 'allow', answers: { q1: ['可以，按这两条提交'] } })).toEqual({ text: '可以，按这两条提交', answers: { q1: ['可以，按这两条提交'] } })
+    expect(driver.replyByMessage('async:call_1', { decision: 'allow', answers: { q1: ['可以，按这两条提交'] } })).toEqual({ text: '可以按此提交吗？\n→ 可以，按这两条提交', answers: { q1: ['可以，按这两条提交'] } })
     expect(driver.replyByMessage('async:call_1', { decision: 'deny' })).toEqual({ text: null, answers: null })
     expect(driver.replyByMessage('7', { decision: 'allow' })).toBeUndefined()
     driver.apply({ dir: 'reply', at: 3, requestId: 'async:call_1', answers: { q1: ['可以，按这两条提交'] } })
@@ -282,7 +282,8 @@ describe('CodexAppServer questions asked in passing', () => {
     answer(asked('call_1', [commit, { title: '要推送吗？', options: ['推送', '先不推'] }]))
     expect(driver.replyByMessage('async:call_1', { decision: 'allow', answers: { q1: ['先不要提交'], q2: ['先不推'] } })?.text)
       .toBe('可以按此提交吗？\n→ 先不要提交\n\n要推送吗？\n→ 先不推')
-    expect(driver.replyByMessage('async:call_1', { decision: 'allow', answers: { q1: ['都先别动'], q2: ['都先别动'] } })?.text).toBe('都先别动')
+    expect(driver.replyByMessage('async:call_1', { decision: 'allow', answers: { q1: ['都先别动'], q2: ['都先别动'] } })?.text)
+      .toBe('可以按此提交吗？\n→ 都先别动\n\n要推送吗？\n→ 都先别动')
   })
 
   it('takes whatever the user says next as passing over what is still asked', () => {
@@ -716,6 +717,34 @@ describe('CodexAppServer commands', () => {
     expect(answer).toEqual({ id: 3, result: { decision: ours } })
     driver.apply({ dir: 'out', at, frame: answer })
     expect(driver.items.get('a:3')).toMatchObject({ resolution: 'allowedForSession', chosen: 'execpolicy' })
+  })
+
+  it('keeps Codex\'s shell-wrapped execpolicy proposal as a whole-command rule instead of rewriting it to a prefix', () => {
+    const driver = new CodexAppServer('stage-1', OPTIONS)
+    handshake(driver)
+    driver.apply({ dir: 'out', at, frame: driver.send('go').wire, ref: 'ref-1' })
+    const wrapped = { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['/bin/zsh', '-lc', 'ego-browser nodejs < example.js'] } }
+    driver.apply({ dir: 'in', at, frame: { id: 4, method: 'item/commandExecution/requestApproval', params: { itemId: 'exec-4', command: "/bin/zsh -lc 'ego-browser nodejs < example.js'", availableDecisions: ['accept', wrapped, 'cancel'] } } })
+    expect(driver.items.get('a:4')).toMatchObject({
+      title: 'ego-browser nodejs < example.js',
+      decisions: ['allow', 'allowForSession', 'deny'],
+      choices: [
+        { id: 'accept', decision: 'allow', grants: [] },
+        { id: 'execpolicy', decision: 'allowForSession', grants: [{ kind: 'command', values: ['ego-browser nodejs < example.js'], scope: 'agent', behavior: 'allow' }] },
+        { id: 'cancel', decision: 'deny', grants: [] }
+      ]
+    })
+    const [answer] = driver.respond('4', { decision: 'allowForSession', choice: 'execpolicy' })
+    expect(answer).toEqual({ id: 4, result: { decision: wrapped } })
+    driver.apply({ dir: 'out', at, frame: answer })
+    expect(driver.items.get('a:4')).toMatchObject({ resolution: 'allowedForSession', chosen: 'execpolicy' })
+
+    // Replaying an older log that sent a rewritten bare prefix still resolves to the same choice.
+    const older = replay([
+      { dir: 'in', at, frame: { id: 5, method: 'item/commandExecution/requestApproval', params: { itemId: 'exec-5', command: "/bin/zsh -lc 'ego-browser nodejs < example.js'", availableDecisions: ['accept', wrapped, 'cancel'] } } },
+      { dir: 'out', at, frame: { id: 5, result: { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['ego-browser'] } } } } }
+    ])
+    expect(older.items.get('a:5')).toMatchObject({ resolution: 'allowedForSession', chosen: 'execpolicy' })
   })
 
   it('interrupts the running turn after cancelling what waits on the user', () => {

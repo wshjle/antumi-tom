@@ -1,10 +1,11 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import { app } from 'electron'
 import {
   antumiPaths,
   backendToStart,
+  coreGone,
   daemonToStart,
   runningCore,
   stopBackendForInstall as stopBackendForInstallAt,
@@ -14,6 +15,7 @@ import {
 import { loginShellPath } from './login-shell-path'
 
 const START_WAIT_MS = 15_000
+let launchedCore: ChildProcess | null = null
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -39,13 +41,19 @@ async function launch(names: ('daemon' | 'core')[]): Promise<void> {
   }
   for (const name of names) {
     const log = openSync(join(logs, `${name}.log`), 'a')
-    spawn(process.execPath, [join(backend, `${name}.mjs`)], {
+    const child = spawn(process.execPath, [join(backend, `${name}.mjs`)], {
       env,
       detached: true,
       // Detached on Windows means a console of its own, which would stay open on screen.
       windowsHide: true,
       stdio: ['ignore', log, log]
-    }).unref()
+    })
+    if (name === 'core') {
+      launchedCore = child
+      child.once('exit', () => { if (launchedCore === child) launchedCore = null })
+      child.once('error', () => { if (launchedCore === child) launchedCore = null })
+    }
+    child.unref()
   }
 }
 
@@ -65,6 +73,12 @@ function serialized(work: () => Promise<void>): Promise<void> {
 export function ensureBackend(): Promise<void> {
   if (!app.isPackaged) return Promise.resolve()
   return serialized(async () => {
+    // A slow start may outlast START_WAIT_MS; do not launch a second core while the first still
+    // lives, though still restore a missing daemon since a failed install can leave it stopped.
+    if (launchedCore) {
+      if (await daemonToStart(app.getVersion())) await launch(['daemon'])
+      return
+    }
     const names = await backendToStart(app.getVersion())
     if (names.length === 0) return
     await launch(names)
@@ -76,6 +90,15 @@ export function ensureBackend(): Promise<void> {
     }
     console.error(`[antumi] core did not come up; see ${join(antumiPaths().home, 'logs', 'core.log')}`)
   })
+}
+
+// A core that went away while the app runs (killed outright, it leaves core.json behind) is
+// otherwise started again only at the next launch, and until then every window retries its port.
+// Brought back as at launch, once it is shown to be gone.
+export async function restoreCore(): Promise<void> {
+  if (!app.isPackaged || launchedCore || !(await coreGone())) return
+  console.error('[antumi] core is gone; starting it again')
+  await ensureBackend()
 }
 
 // A daemon an update left running still runs from the old bundle, which a macOS update renamed

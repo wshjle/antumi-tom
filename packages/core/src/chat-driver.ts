@@ -8,6 +8,9 @@ export function isLiteralSlashPrompt(text: string, references?: readonly ChatRef
   return hasLeadingChatReference(text, references) || parseQuotes(text).quotes.length > 0
 }
 
+// Marks a user message sent by answering an async question card so drivers keep other open cards.
+export const QUESTION_REPLY_PREFIX = 'reply:'
+
 // What happened in a chat stage, in order: a frame from the agent or to it, a note Antumi made,
 // the process ending. A stage's log holds these, and replaying them rebuilds the stage.
 export type ChatRecord =
@@ -151,6 +154,8 @@ export interface ChatDriver {
   waitForTools?(): Promise<void>
   // Why the stage cannot start, once it is clear that it will not.
   failure(): string | null
+  // The start failure will not change on a retry: signed out, an incompatible CLI, an unsupported choice.
+  permanentFailure?(): boolean
   // It could not start because the provider session it was to resume is gone.
   sessionLost?(): boolean
   // What went wrong in words the user can act on, read off the agent's error output where this

@@ -149,7 +149,7 @@ function forkTakeover(agent: AgentKind, fork: ForkPoint, decision: RouteDecision
   return nativeFork === 'any' && fork.at !== null ? 'at' : null
 }
 type OpeningChat = { sessionId: string; stop: Promise<void> | null; abort: AbortController }
-type PendingLaunch = { agent: AgentKind; opening: OpeningChat | null; finished: Promise<void> }
+type PendingLaunch = { agent: AgentKind; opening: OpeningChat | null; cancelRetry?: () => void; cancel?: Rejection; finished: Promise<void> }
 
 // A chat page stops adding older stages once it holds this many items.
 const CHAT_PAGE_ITEMS = 1000
@@ -1890,7 +1890,8 @@ export class ConversationService {
     // The agent account it runs on otherwise; the stage's account says which.
     account?: AccountLaunch | null,
     beforeStart?: () => void,
-    recoveryFailure?: Rejection
+    recoveryFailure?: Rejection,
+    startAttempt = 0
   ): Promise<Conversation> {
     const { id } = current
     const { agent } = stage
@@ -1977,7 +1978,11 @@ export class ConversationService {
     this.preparing.add(stage.id)
     try {
       if (!locked && this.mcp) await this.previewDirectory(id)
-      let env = command.env ?? {}
+      // The daemon outlives core, so it keeps the PATH of its own start, while the CLI was found
+      // on core's: a script's `#!/usr/bin/env node` would look its interpreter up on the former.
+      // Not on Windows, which has no shebang and whose Path a PATH beside it would only shadow.
+      const corePath: Record<string, string> = process.platform !== 'win32' && process.env.PATH ? { PATH: process.env.PATH } : {}
+      let env: Record<string, string> = { ...corePath, ...command.env }
       let unsetEnv = [...(command.unsetEnv ?? [])]
       if (launch) {
         const prepared = recovery && recoveryFailure
@@ -2021,6 +2026,7 @@ export class ConversationService {
     const pending = this.launching.get(id)
     const opening: OpeningChat = { sessionId, stop: null, abort: new AbortController() }
     let retry: Rejection | undefined
+    let retryDelayMs: number | undefined
     let checkingReady = false
     try {
       this.store.attachStage(stage.id, sessionId)
@@ -2057,29 +2063,53 @@ export class ConversationService {
     } catch (error) {
       if (current.autoInvestigationId && handoff?.ref && this.sourceDeliveryReceipt(id, handoff.ref, 'uncertain')) throw error
       const retryFailure = checkingReady && !recoveryFailure && recovery && error instanceof Rejection && error.reason === recovery.reason ? error : undefined
+      const startRetryDelays = !checkingReady && !retryFailure && error instanceof Rejection ? launch?.startRetry?.delaysMs(agentLaunch, error) : undefined
+      const startRetryDelayMs = startRetryDelays && startAttempt < startRetryDelays.length ? startRetryDelays[startAttempt] : undefined
       try {
         this.store.markLaunchPending(stage.id, Date.now())
       } finally {
         this.chats.forget(sessionId, stage.id)
         // The daemon acknowledges a kill before the process exits. Wait for the exit before starting a replacement.
-        if (retryFailure) await this.stopAgent(sessionId).catch((failure: unknown) => this.failedLaunchRecovery(id, failure))
+        if (retryFailure || startRetryDelayMs !== undefined) await this.stopAgent(sessionId).catch((failure: unknown) => this.failedLaunchRecovery(id, failure))
         await this.stopFailedLaunch(stage, sessionId).catch((failure: unknown) => this.failedLaunchRecovery(id, failure))
       }
       if (opening.stop && await opening.stop.then(() => true, () => false)) throw new Rejection('chat-start-cancelled', '智能体启动已取消')
-      if (!retryFailure || this.store.stage(stage.id) || this.store.pendingLaunch(id) || this.store.get(id)?.sessionId) throw error
+      if ((!retryFailure && startRetryDelayMs === undefined) || this.store.stage(stage.id) || this.store.pendingLaunch(id) || this.store.get(id)?.sessionId) throw error
       retry = retryFailure
+      retryDelayMs = startRetryDelayMs
     } finally {
       if (pending) pending.opening = null
     }
-    if (retry) {
+    if (retry || retryDelayMs !== undefined) {
+      if (pending?.cancel) throw pending.cancel
+      if (retryDelayMs !== undefined) await this.waitForStartRetry(id, retryDelayMs)
       const replacement = this.store.startStage(id, agent, stage.providerSessionId, stage.receivedSequence, randomUUID(), stage.planOnly, stage.route, stage.account, stage.backend, stage.workspacePath)
-      return this.startChat(current, replacement, resume, handoff, readable, forkAt, provider, account, beforeStart, retry)
+      return this.startChat(current, replacement, resume, handoff, readable, forkAt, provider, account, beforeStart, retry, startAttempt + 1)
     }
     // Only move queued messages after startup can no longer delete the new stage on rollback.
     const previous = this.store.stages(id).filter((candidate) => candidate.id !== stage.id).at(-1)
     if (previous) this.chats.restoreQueue(id, this.chatStage(current, previous))
     // Announced again now that the agent can take a message: clients learn it is idle.
     return this.changed(this.store.touch(id))
+  }
+
+  private async waitForStartRetry(id: string, delayMs: number): Promise<void> {
+    const pending = this.launching.get(id)
+    if (pending?.cancel) throw pending.cancel
+    if (delayMs <= 0) return
+    await new Promise<void>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout>
+      const cancel = () => {
+        clearTimeout(timer)
+        if (pending) pending.cancelRetry = undefined
+        reject(pending?.cancel ?? new Rejection('chat-start-cancelled', '智能体启动已取消'))
+      }
+      if (pending) pending.cancelRetry = cancel
+      timer = setTimeout(() => {
+        if (pending && pending.cancelRetry === cancel) pending.cancelRetry = undefined
+        resolve()
+      }, delayMs)
+    })
   }
 
   private async stopFailedLaunch(stage: ConversationStage, sessionId: string): Promise<void> {
@@ -3191,7 +3221,7 @@ export class ConversationService {
       await this.chats.interrupt(id)
       return
     }
-    if (this.launching.get(id)?.opening) {
+    if (this.launching.get(id)?.opening || this.launching.get(id)?.cancelRetry) {
       await this.stop(id)
       return
     }
@@ -3326,7 +3356,13 @@ export class ConversationService {
     this.deferredOpenings.delete(id)
     const pending = this.launching.get(id)
     if (pending) {
-      const { opening } = pending
+      const { opening, cancelRetry } = pending
+      if (cancelRetry) {
+        pending.cancel ??= new Rejection('chat-start-cancelled', '智能体启动已取消')
+        cancelRetry()
+        await pending.finished
+        return this.get(id)
+      }
       if (!opening) throw new Rejection('conversation-running')
       opening.stop ??= this.stopAgent(opening.sessionId).then(() => opening.abort.abort()).catch((error: unknown) => {
         opening.stop = null
@@ -3686,7 +3722,8 @@ export class ConversationService {
     const suggestion = turn === 'idle' && this.promptSuggestions ? this.chats.suggestion(conversation.id) : null
     const request = turn ? this.chats.request(conversation.id) : null
     const doing = turn === 'running' ? this.chats.doing(conversation.id) : null
-    const betweenTurns = turn === 'running' && this.chats.betweenTurns(conversation.id)
+    // Also while it awaits: a background subagent may ask after the turn that sent it has ended.
+    const betweenTurns = (turn === 'running' || turn === 'awaiting') && this.chats.betweenTurns(conversation.id)
     const starting = this.launching.has(conversation.id) || this.configurationChanges.has(conversation.id)
     const activeKey = turn && turn !== 'idle' && !betweenTurns && !starting ? this.chats.interruptTurnKey(conversation.id) : null
     // Managed calls, teams and startup cancellation keep their existing stop workflows.

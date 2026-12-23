@@ -24,13 +24,26 @@ export const getAntigravityRuntimeMode = (): AntigravityRuntimeMode => runtimeMo
 export function setAntigravityRuntimeMode(mode: AntigravityRuntimeMode): void { runtimeMode = mode }
 export const MANAGED_APP_DATA_DIR = 'antigravity-acp'
 export const AGY_CLI_APP_DATA_DIR = 'antigravity-cli-acp'
+export const AGY_CLI_STANDALONE_APP_DATA_DIR = 'antigravity-cli'
 export function defaultGeminiHome(): string {
   const home = process.env.GEMINI_HOME || path.join(os.homedir(), '.gemini')
   return home.startsWith('~/') ? path.join(os.homedir(), home.slice(2)) : home
 }
 export const effectiveGeminiHome = (home?: string): string => home ?? defaultGeminiHome()
+const canonicalHome = (home?: string): string => {
+  const resolved = path.resolve(effectiveGeminiHome(home))
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+export const isDefaultGeminiHome = (home?: string): boolean => home === undefined || canonicalHome(home) === canonicalHome(undefined)
 export const backendDataDir = (backend: AntigravityBackend, home?: string): string => path.join(effectiveGeminiHome(home), backend === 'agy-cli' ? AGY_CLI_APP_DATA_DIR : MANAGED_APP_DATA_DIR)
 export const agyCliTokenFile = (home?: string): string => path.join(backendDataDir('agy-cli', home), 'antigravity-oauth-token')
+export const standaloneAgyCliTokenFiles = (home?: string): readonly string[] => {
+  const root = effectiveGeminiHome(home)
+  return [
+    path.join(root, AGY_CLI_STANDALONE_APP_DATA_DIR, 'antigravity-oauth-token'),
+    path.join(root, 'jetski-standalone-oauth-token')
+  ]
+}
 export const antigravitySettingsFile = (backend: AntigravityBackend, home?: string): string => path.join(backendDataDir(backend, home), 'settings.json')
 export const antigravityMetaFile = (home?: string): string => path.join(effectiveGeminiHome(home), 'antigravity-acp-meta.json')
 export const ANTIGRAVITY_STRIPPED_ENV = [
@@ -41,8 +54,7 @@ export const ANTIGRAVITY_STRIPPED_ENV = [
 
 const accountLocks = new Map<string, Promise<unknown>>()
 export async function withAntigravityAccountLock<T>(home: string | undefined, task: () => Promise<T>): Promise<T> {
-  const resolved = path.resolve(effectiveGeminiHome(home))
-  const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved
+  const key = canonicalHome(home)
   const previous = accountLocks.get(key) ?? Promise.resolve()
   const tail = previous.catch(() => {}).then(task)
   accountLocks.set(key, tail)
@@ -78,8 +90,11 @@ export async function ensureOAuthSettingsUnlocked(backend: AntigravityBackend, h
 export type AgyCliInfo = { path: string; version: string | null; supportsAcp: boolean; supportsBypass: boolean }
 const probes = new Map<string, AgyCliInfo>()
 const pendingProbes = new Map<string, Promise<AgyCliInfo>>()
+// A probe that found neither a version nor ACP is kept this long, so a cold start is not retried on every check.
+const FAILED_PROBE_MS = 60_000
+const failedProbes = new Map<string, { at: number; result: AgyCliInfo }>()
 const exec = promisify(execFile)
-export function clearAgyCliProbeCache(): void { probes.clear(); pendingProbes.clear() }
+export function clearAgyCliProbeCache(): void { probes.clear(); pendingProbes.clear(); failedProbes.clear() }
 async function findExecutableOnPath(name: string, pathEnv: string, platform: NodeJS.Platform): Promise<string | null> {
   const names = platform === 'win32' ? ['.exe', '.cmd', '.bat'].map(extension => name + extension) : [name]
   for (const dir of pathEnv.split(platform === 'win32' ? ';' : ':').filter(Boolean)) {
@@ -105,6 +120,8 @@ export async function detectAgyCli(pathEnv = process.env.PATH ?? '', platform = 
     const key = canonical + '|' + info.mtimeMs + '|' + info.size
     const cached = probes.get(key)
     if (cached) return cached
+    const failed = failedProbes.get(key)
+    if (failed && Date.now() - failed.at < FAILED_PROBE_MS) return failed.result
     let pending = pendingProbes.get(key)
     if (!pending) {
       pending = (async () => {
@@ -124,7 +141,12 @@ export async function detectAgyCli(pathEnv = process.env.PATH ?? '', platform = 
           supportsAcp: help.includes('--stdio') && help.includes('--gemini-dir'),
           supportsBypass: help.includes('--dangerously-skip-permissions')
         }
-        probes.set(key, result)
+        if (version !== null || result.supportsAcp) {
+          probes.set(key, result)
+          failedProbes.delete(key)
+        } else {
+          failedProbes.set(key, { at: Date.now(), result })
+        }
         return result
       })().finally(() => pendingProbes.delete(key))
       pendingProbes.set(key, pending)

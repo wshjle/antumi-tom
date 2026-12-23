@@ -2,7 +2,7 @@ import { stripAnsi } from './ansi-text'
 import { randomUUID } from 'node:crypto'
 import { agentDescriptor, ANTUMI_REQUEST_PREFIX, isAntumiRequest, type AgentKind, type ChatReference, type ChatImage, type ChatItem, type ChatOption, type ChatQueued, type ChatTurnActivity, type Conversation, type ConversationDoing, type ConversationRequest, type FileRewind } from '@antumi/protocol'
 import type { AttachmentStore } from './attachment-store'
-import { NO_FILES_TO_REWIND, type ChatAnswer, type ChatDriver, type ChatImageFile, type ChatOutgoing, type ChatRecord, type ChatStageOptions, type StageMessage } from './chat-driver'
+import { NO_FILES_TO_REWIND, QUESTION_REPLY_PREFIX, type ChatAnswer, type ChatDriver, type ChatImageFile, type ChatOutgoing, type ChatRecord, type ChatStageOptions, type StageMessage } from './chat-driver'
 import { ChatLog, type LoggedRecord } from './chat-log'
 import { canRestoreChatQueueEntry, chatDeliveryStatus } from './chat-delivery-status'
 import { clip } from './chat-items'
@@ -411,9 +411,11 @@ export class ChatHost {
     return watch && !watch.stalled && watch.firstFrameAt === null ? watch.ref : null
   }
 
-  // Conversations whose agent has sat idle since before `before`.
+  // Idle since before `before`, with no question asked in passing still waiting for an answer.
   idleSince(before: number): string[] {
-    return [...this.lives.values()].filter((live) => live.lastActive < before && this.isIdle(live)).map((live) => live.conversationId)
+    return [...this.lives.values()]
+      .filter((live) => live.lastActive < before && this.isIdle(live) && asksOf(live.driver).length === 0)
+      .map((live) => live.conversationId)
   }
 
   private isIdle(live: Live): boolean {
@@ -693,7 +695,7 @@ export class ChatHost {
       this.record(live, { dir: 'reply', at: this.now(), requestId, answers: reply.answers })
       this.flush(live)
       const busy = inTurn(live.driver)
-      if (reply.text) await this.send(conversationId, reply.text, [], true, busy && live.driver.canSteer())
+      if (reply.text) await this.send(conversationId, reply.text, [], true, busy && live.driver.canSteer(), QUESTION_REPLY_PREFIX + randomUUID())
       return
     }
     const frames = live.driver.respond(requestId, answer)
@@ -1079,7 +1081,8 @@ export class ChatHost {
   // chat-session-lost: the start can be tried again as a new session (ConversationService.start).
   private startFailure(live: Live, failure: string): Rejection {
     const lost = live.driver.sessionLost?.() ?? false
-    return new Rejection(lost ? 'chat-session-lost' : 'chat-start-failed', lost ? failure : this.failureText(live, failure))
+    const permanent = !lost && live.driver.permanentFailure?.() === true
+    return new Rejection(lost ? 'chat-session-lost' : 'chat-start-failed', lost ? failure : this.failureText(live, failure), permanent)
   }
 
   private failureText(live: Live, failure: string): string {
