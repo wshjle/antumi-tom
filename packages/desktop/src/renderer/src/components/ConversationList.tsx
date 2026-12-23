@@ -4,7 +4,7 @@ import { livePullRequests, usePullRequests } from '../pull-requests'
 import { localized, t, tr } from '../i18n'
 import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react'
 import { sourceLabel, type Conversation, type ConversationSearchHit, type Discussion, type Task } from '@antumi/protocol'
-import { openBeside, selectConversation, selectDiscussion, selectTask, useConversationPinSupported, useCore, useDiscussionsSupported, useSplitPanes, useTaskRowsSupported } from '../core-store'
+import { openBeside, selectConversation, selectDiscussion, selectTask, useConversationArchiveSupported, useConversationPinSupported, useCore, useDiscussionArchiveSupported, useDiscussionsSupported, useSplitPanes, useTaskRowsSupported } from '../core-store'
 import { arrangeItems, conversationItem, discussionItem, GROUP_LIMIT, itemArchived, itemConversation, itemMatches, itemPinned, itemShown, itemTitle, reorderPinnedIds, shownRows, sortItems, taskItem, type ItemGroup, type ListItem } from '../conversation-list-items'
 import { isListedConversation } from '../search-palette'
 import { requestChatFind } from '../chat-find-requests'
@@ -28,12 +28,13 @@ import { ConversationPeek, DiscussionPeek, useConversationPeek } from './Convers
 import { Spinner } from './Spinner'
 import { conversationActivity, latestSquadRun } from '../work-activity'
 import { ContextMenu, MenuCheckboxItem, MenuItem, menuPoint, MenuRadioItem, MenuSubmenu, type MenuPoint } from './ContextMenu'
-import { AgentIcon, BoardIcon, ChatIcon, ChevronDownIcon, CloseIcon, FolderIcon, GroupChatIcon, PencilIcon, PinIcon, PlusIcon, SlidersIcon } from './icons'
+import { AgentIcon, ArchiveIcon, BoardIcon, ChatIcon, ChevronDownIcon, CloseIcon, FolderIcon, GroupChatIcon, PencilIcon, PinIcon, PlusIcon, SlidersIcon, TrashIcon } from './icons'
 import { ProjectIcon } from './ProjectIcon'
 import { projectName, projectNames } from './ProjectPicker'
 import { SidebarSearchField, SidebarSearchToggle } from './SidebarSearch'
 import { TitleEditor } from './TitleEditor'
 import { renameProject } from '../project-names'
+import { archiveProject, deleteProject, projectArchiveStatus } from '../project-actions'
 import { ContextUsage } from './ContextUsage'
 
 type GroupBy = Preferences['conversationGroup']
@@ -310,6 +311,8 @@ export function ConversationList() {
   // Group chats are listed beside conversations where core runs them, and started tasks where core
   // sends their chats; the view menu can keep to one kind.
   const discussionsSupported = useDiscussionsSupported()
+  const conversationArchiveSupported = useConversationArchiveSupported()
+  const discussionArchiveSupported = useDiscussionArchiveSupported()
   const conversationPinSupported = useConversationPinSupported()
   const tasksListed = useCore((s) => (s.rpc ? attentionSummaryMode(s.rpc) === 'complete' : false))
   const taskRowsSupported = useTaskRowsSupported()
@@ -644,14 +647,41 @@ export function ConversationList() {
       {peekable && peeked && <ConversationPeek conversation={peeked} row={peekable.row} />}
       {peekable && peekedDiscussion && <DiscussionPeek discussion={peekedDiscussion} row={peekable.row} />}
       {viewAt && <ViewMenu at={viewAt} trigger={viewButton.current} archived={archivedAll.length} kinds={kindChoices} onClose={closeView} />}
-      {projectMenu && (
-        <ContextMenu at={projectMenu.at} label={t('GitInspector.actionsFor', { value1: projectName(projectMenu.path) })} onClose={closeProjectMenu}>
-          <MenuItem label={t('ConversationList.renameProject')} icon={<PencilIcon />} onSelect={() => {
-            closeProjectMenu()
-            setRenamingProject(projectMenu.path)
-          }} />
-        </ContextMenu>
-      )}
+      {projectMenu && (() => {
+        const archive = projectArchiveStatus(projectMenu.path, { conversations, discussions, tasks }, { conversations: conversationArchiveSupported, discussions: discussionArchiveSupported })
+        return (
+          <ContextMenu at={projectMenu.at} label={t('GitInspector.actionsFor', { value1: projectName(projectMenu.path) })} onClose={closeProjectMenu}>
+            <MenuItem label={t('ConversationList.renameProject')} icon={<PencilIcon />} onSelect={() => {
+              closeProjectMenu()
+              setRenamingProject(projectMenu.path)
+            }} />
+            <div className="menu-separator" role="separator" />
+            {archive.show && (
+              <MenuItem
+                label={t('ConversationList.archiveProject')}
+                icon={<ArchiveIcon />}
+                hint={archive.busy ? t('ConversationList.archiveProjectBusyHint') : null}
+                disabled={archive.busy}
+                onSelect={() => {
+                  const path = projectMenu.path
+                  closeProjectMenu()
+                  void archiveProject(path)
+                }}
+              />
+            )}
+            <MenuItem
+              label={t('ConversationList.deleteProject')}
+              icon={<TrashIcon />}
+              danger
+              onSelect={() => {
+                const path = projectMenu.path
+                closeProjectMenu()
+                void deleteProject(path)
+              }}
+            />
+          </ContextMenu>
+        )
+      })()}
       {menu && menuItem?.kind === 'conversation' && (
         <ConversationContextMenu
           conversation={menuItem.conversation}

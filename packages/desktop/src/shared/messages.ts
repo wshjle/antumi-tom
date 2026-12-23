@@ -4077,6 +4077,18 @@ export const MESSAGES = {
     "zh": "重命名项目",
     "en": "Rename project"
   },
+  "ConversationList.archiveProject": {
+    "zh": "归档项目",
+    "en": "Archive project"
+  },
+  "ConversationList.archiveProjectBusyHint": {
+    "zh": "等待进行中的会话或群聊结束后再归档",
+    "en": "Wait until active conversations or group chats finish"
+  },
+  "ConversationList.deleteProject": {
+    "zh": "删除项目",
+    "en": "Delete project"
+  },
   "ConversationList.projectName": {
     "zh": "项目名称",
     "en": "Project name"
@@ -14942,5 +14954,17 @@ export const MESSAGES = {
   "VoiceConcierge.filterVoicesLabel": {"zh": "筛选音色", "en": "Filter voices"},
   "VoiceConcierge.advancedOptions": {"zh": "高级选项（语速、接口地址）", "en": "Advanced options (speed, endpoint)"},
   "VoiceConcierge.useCodexEngine": {"zh": "使用 Codex 原生语音", "en": "Use Codex native voice"},
-  "VoiceConcierge.ttsSavedRestartHint": {"zh": "已保存（若切换了语音引擎，重新开启语音管家后生效）", "en": "Saved (reopen voice concierge to apply engine switch)"}
+  "VoiceConcierge.ttsSavedRestartHint": {"zh": "已保存（若切换了语音引擎，重新开启语音管家后生效）", "en": "Saved (reopen voice concierge to apply engine switch)"},
+  "ProjectActions.countConversations": {"zh": "{count} 条会话", "en": "{count} {count, plural, one {conversation} other {conversations}}"},
+  "ProjectActions.countDiscussions": {"zh": "{count} 个群聊", "en": "{count} {count, plural, one {group chat} other {group chats}}"},
+  "ProjectActions.countTasks": {"zh": "{count} 个任务", "en": "{count} {count, plural, one {task} other {tasks}}"},
+  "ProjectActions.archiveConfirmTitle": {"zh": "归档项目「{name}」下的 {summary}？", "en": "Archive {summary} under project “{name}”?"},
+  "ProjectActions.archiveConfirmBody": {"zh": "归档后该项目会从侧边栏隐藏，但历史记录全部保留，随时可在视图菜单开启「显示已归档」恢复。本地项目目录和文件不会改动。", "en": "This hides the project from the sidebar while keeping all history. You can restore it anytime by turning on Show archived in the view menu. Local project directories and files will be kept."},
+  "ProjectActions.archiveActiveTasksNote": {"zh": "另有 {count} 个活跃任务不支持归档，将继续保留在列表中。", "en": "{count} active {count, plural, one {task does} other {tasks do}} not support archiving and will stay in the list."},
+  "ProjectActions.deleteConfirmTitle": {"zh": "删除项目「{name}」？", "en": "Delete project “{name}”?"},
+  "ProjectActions.deleteConfirmBody": {"zh": "将永久删除该项目下的 {summary}，并从最近项目中移除，删除后无法恢复。", "en": "This permanently deletes {summary} under this project and removes it from recent projects. This cannot be undone."},
+  "ProjectActions.deleteEmptyConfirmBody": {"zh": "将从最近项目中移除该项目。", "en": "This removes the project from recent projects."},
+  "ProjectActions.deleteIncludesArchived": {"zh": "其中包括 {count} 条已归档记录或已结束任务。", "en": "This includes {count} archived or finished {count, plural, one {item} other {items}}."},
+  "ProjectActions.deleteStopsRunning": {"zh": "正在运行的智能体会被停止。", "en": "Running agents will be stopped."},
+  "ProjectActions.deleteKeepsLocalFiles": {"zh": "本地项目目录、代码和已有任务 worktree 都会保留，不会改动其中的文件。", "en": "Local project directories, files, and existing task worktrees will be kept."}
 } as const
