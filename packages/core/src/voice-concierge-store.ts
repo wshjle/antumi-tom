@@ -179,6 +179,8 @@ export class VoiceConciergeStore {
         hasSecret: false,
         resourceId: nextVolc?.resourceId?.trim() || prev.resourceId,
         speaker: nextVolc?.speaker?.trim() || prev.speaker,
+        languageCode: nextVolc?.languageCode?.trim() || prev.languageCode,
+        styleInstruction: nextVolc?.styleInstruction !== undefined ? nextVolc.styleInstruction.trim() : prev.styleInstruction,
         speechRate: nextVolc?.speechRate ?? prev.speechRate,
         endpoint: nextVolc?.endpoint?.trim() || prev.endpoint
       }

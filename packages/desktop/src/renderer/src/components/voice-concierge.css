@@ -193,6 +193,18 @@
   cursor: default;
 }
 
+.voice-concierge-menu-settings {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.voice-concierge-menu-settings svg {
+  width: 14px;
+  height: 14px;
+  color: var(--text-muted);
+}
+
 .voice-concierge-transcript {
   padding: 7px 9px;
   border-radius: var(--radius-sm);
@@ -266,61 +278,103 @@
   color: var(--accent);
 }
 
-/* Configuration dialog */
-.voice-concierge-dialog {
-  width: min(640px, calc(100vw - 32px));
-  max-height: min(84vh, 720px);
-  padding: 0;
-  overflow: hidden;
-}
-
-.voice-concierge-dialog .modal-body {
+/* Settings page section (Settings → Agents → Voice assistant) */
+.voice-concierge-settings {
   display: flex;
   flex-direction: column;
-  max-height: min(84vh, 720px);
-  padding: 20px 22px 18px;
-  gap: 12px;
-  overflow: hidden;
 }
 
-.voice-concierge-dialog-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
+.voice-concierge-row-head {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.voice-concierge-status-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.voice-concierge-recheck-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.voice-concierge-recheck-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.voice-concierge-diag-callout {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.voice-concierge-diag-note {
+  margin-top: 8px;
+}
+
+.voice-concierge-settings-tabs {
+  margin: 24px 0 20px;
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.voice-concierge-settings-tabs button[aria-selected='true'] {
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.voice-concierge-tabpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.voice-concierge-group-body {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-right: 2px;
+  padding: 16px 0;
 }
 
-.voice-concierge-tabs {
+.voice-concierge-shortcut-control {
   display: flex;
-  flex-shrink: 0;
-  gap: 4px;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
-.voice-concierge-tab {
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 12px;
-  padding: 5px 11px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
+.voice-concierge-shortcut-control .voice-concierge-shortcut-input {
+  width: 220px;
+  height: 32px;
+  flex: 0 1 220px;
 }
 
-.voice-concierge-tab:hover {
-  color: var(--text);
-  background: var(--fill);
+.voice-concierge-perm-select {
+  min-width: 180px;
+  height: 32px;
 }
 
-.voice-concierge-tab[aria-selected='true'] {
-  background: var(--fill-2);
-  border-color: var(--border-2);
-  color: var(--text);
-  font-weight: 600;
+.voice-concierge-inline-error {
+  color: var(--danger);
+}
+
+.voice-concierge-settings .settings-row:has(.voice-concierge-status-actions, .voice-concierge-shortcut-control) {
+  flex-wrap: wrap;
+}
+
+.voice-concierge-settings .settings-row:has(.voice-concierge-status-actions, .voice-concierge-shortcut-control) .settings-row-text {
+  flex: 1 1 32ch;
 }
 
 .voice-concierge-pane {
@@ -516,10 +570,41 @@
   gap: 10px;
 }
 
+.voice-concierge-category-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.voice-concierge-category-pill {
+  padding: 3px 9px;
+  border-radius: var(--radius-full, 999px);
+  border: 1px solid var(--border-2);
+  background: var(--fill);
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.voice-concierge-category-pill:hover {
+  color: var(--text);
+  border-color: var(--border);
+}
+
+.voice-concierge-category-pill[aria-selected='true'] {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 500;
+}
+
 .voice-concierge-voice-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  gap: 8px;
+  max-height: 420px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .voice-concierge-voice-row {

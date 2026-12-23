@@ -41,6 +41,7 @@ import {
   GaugeIcon,
   GlobeIcon,
   MegaphoneIcon,
+  MicIcon,
   ArrowUpIcon,
   PlugIcon,
   CloudIcon,
@@ -83,6 +84,8 @@ import { SettingsUpdateCount } from './SettingsUpdateCount'
 import { PetSettings } from './PetSettings'
 import { AppearanceSettings } from './AppearanceSettings'
 import { KeyboardShortcutSettings } from './KeyboardShortcutSettings'
+import { VoiceConciergeSettings } from './VoiceConciergeSettings'
+import { useVoiceConcierge } from '../voice-concierge-store'
 import './settings-page.css'
 
 function NativeNotificationRows() {
@@ -925,6 +928,26 @@ const MCP_SECTION: Section = localized(() => ({
   grouped: true
 }))
 
+// Voice assistant: Codex realtime connection diagnostics, call mode, shortcut, TTS, memory, dictionary, persona.
+const VOICE_CONCIERGE_SECTION: Section = localized(() => ({
+  id: 'voice-concierge',
+  group: t('AgentProfiles.title'),
+  title: t('VoiceConcierge.settingsTitle'),
+  description: t('VoiceConcierge.settingsDescription'),
+  keywords: [
+    t('VoiceConcierge.settingsTitle'),
+    t('VoiceConcierge.label'),
+    t('VoiceConcierge.codexSectionTitle'),
+    t('VoiceConcierge.tabVoice'),
+    t('VoiceConcierge.shortcutTitle'),
+    'voice', 'assistant', 'concierge', 'codex', 'tts', 'volcengine', 'doubao', 'webrtc', 'shortcut', 'memory', 'dictionary', 'persona',
+    '语音', '语音助手', '语音管家', '音色', '火山', '豆包', '快捷键', '记忆', '词典', '人设', '连接状态'
+  ],
+  Icon: MicIcon,
+  Body: VoiceConciergeSettings,
+  grouped: true
+}))
+
 // On a core that keeps them: the agents' accounts and switching between them; it follows 外部智能体.
 const ACCOUNTS_SECTION: Section = localized(() => ({
   id: 'accounts',
@@ -1102,6 +1125,7 @@ export function SettingsPage() {
   const permissions = usePermissionSettingsShown()
   const backendLocation = useBackendLocationShown()
   const closeBehavior = useCloseBehaviorSupported()
+  const voiceConcierge = useVoiceConcierge((s) => s.supported)
   const sections = useMemo(() => {
     // 更新 leads the final utility pages; 调试 sits last, after every section a user visits by choice.
     const update = SECTIONS.filter((section) => section.id === 'about')
@@ -1110,13 +1134,13 @@ export function SettingsPage() {
       .flatMap((section) => {
         if (section.id === 'keyboard-shortcuts') return [section, ...(canManageLoginItem() ? [STARTUP_SECTION] : []), ...(closeBehavior ? [WINDOW_TRAY_SECTION] : [])]
         if (section.id === 'agents') return [
-          section, ...(accounts ? [ACCOUNTS_SECTION] : []), ...(modelProviders ? [MODEL_PROVIDERS_SECTION] : []), ...(agentProxy ? [AGENT_PROXY_SECTION] : []), ...(run || permissions ? [RUN_PERMISSIONS_SECTION] : []),
+          section, ...(voiceConcierge ? [VOICE_CONCIERGE_SECTION] : []), ...(accounts ? [ACCOUNTS_SECTION] : []), ...(modelProviders ? [MODEL_PROVIDERS_SECTION] : []), ...(agentProxy ? [AGENT_PROXY_SECTION] : []), ...(run || permissions ? [RUN_PERMISSIONS_SECTION] : []),
           ...(backendLocation ? [BACKEND_LOCATION_SECTION] : []), CONVERSATION_SECTION, ...(chatCommands ? [CHAT_COMMANDS_SECTION] : []), ...(sessionImport ? [SESSION_IMPORT_SECTION] : [])
         ]
         return [section]
       })
     return [...own, ...(plugins ? [PLUGINS_SECTION] : []), ...sourceSections(sources ?? []), ...(knowledge ? [KNOWLEDGE_SECTION] : []), ...(browser ? [BROWSER_SECTION] : []), ...(phones ? [MOBILE_SECTION] : []), ...(skills ? [SKILLS_SECTION] : []), ...(mcp ? [MCP_SECTION] : []), ...update, ...(storage ? [STORAGE_SECTION] : []), ...support, ...(wireLog ? [DEBUG_SECTION] : [])]
-  }, [sources, browser, phones, storage, knowledge, skills, mcp, sessionImport, accounts, modelProviders, agentProxy, chatCommands, wireLog, plugins, run, permissions, backendLocation, closeBehavior, locale])
+  }, [sources, browser, phones, storage, knowledge, skills, mcp, sessionImport, accounts, modelProviders, agentProxy, chatCommands, wireLog, plugins, run, permissions, backendLocation, closeBehavior, voiceConcierge, locale])
   const requestedId = useCore((state) => state.settingsSection)
   const activeId = requestedId === 'danmaku' ? 'notifications' : requestedId === 'run' ? 'permissions' : requestedId ?? SECTIONS[0]?.id ?? ''
   const [query, setQuery] = useState('')

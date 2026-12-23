@@ -165,6 +165,8 @@ describe('volcengine-tts', () => {
       secret: 'speech-key-3',
       resourceId: 'doubao-seed-tts-3.0',
       speaker: 'multi_female_tuanzi_v3_uranus_bigtts',
+      languageCode: 'zh-CN-x-sichuan',
+      styleInstruction: '温柔一点',
       speechRate: 25,
       // Even when a legacy default endpoint is still stored, 3.0 auto-routes to voice.cn-beijing.volces.com.
       endpoint: 'wss://openspeech.bytedance.com/api/v3/tts/bidirection',
@@ -175,7 +177,13 @@ describe('volcengine-tts', () => {
     expect(capturedBody).toMatchObject({
       text: '你好，豆包 3.0 测试。',
       model_id: 'doubao-seed-tts-3.0',
-      voice_settings: { speed: 1.25, fidelity_boost: false },
+      language_code: 'zh-CN-x-sichuan',
+      voice_settings: {
+        speed: 1.25,
+        fidelity_boost: false,
+        instructions: ['用四川话说话，温柔一点'],
+        dialect_boost: true
+      },
       enable_subtitle: false
     })
     expect(Buffer.from(result.audioBase64, 'base64').toString('utf8')).toBe('tts3-part1-tts3-part2')

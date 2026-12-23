@@ -133,6 +133,44 @@ describe('VoiceConciergeService', () => {
 
     await expect(service.start({ sdp: 'v=0' })).rejects.toThrow(/ChatGPT/)
     expect(service.snapshot().available).toBe(false)
+    expect(service.snapshot().codex).toMatchObject({
+      cliInstalled: true,
+      authType: 'api-key'
+    })
+  })
+
+  it('reports structured Codex CLI and auth diagnostics in status()', async () => {
+    const daemon = createFakeDaemon()
+    const changed = vi.fn()
+    let envChecks: Array<{ tool: string; status: string; version?: string | null; path?: string | null }> = [
+      { tool: 'codex', status: 'missing', version: null, path: null }
+    ]
+    let authResult: Awaited<ReturnType<typeof import('./agents/codex/codex-auth').readCodexAuth>> = null
+    const service = new VoiceConciergeService({
+      home: '/tmp/antumi-test',
+      sessions: daemon.host,
+      environment: { current: () => ({ checks: envChecks }) } as unknown as EnvironmentService,
+      readAuth: async () => authResult,
+      hooks: { changed, sdp: () => {}, transcript: () => {}, action: () => {} }
+    })
+
+    const missing = await service.status()
+    expect(missing.available).toBe(false)
+    expect(missing.codex).toEqual({ cliInstalled: false, cliVersion: null, cliPath: null, authType: 'none' })
+    expect(changed).toHaveBeenCalledTimes(1)
+
+    envChecks = [{ tool: 'codex', status: 'ok', version: '0.156.1', path: '/usr/local/bin/codex' }]
+    authResult = { type: 'chatgpt', tokens: { access_token: 'tok' } }
+    const ready = await service.status()
+    expect(ready.available).toBe(true)
+    expect(ready.unavailableReason).toBeNull()
+    expect(ready.codex).toEqual({
+      cliInstalled: true,
+      cliVersion: '0.156.1',
+      cliPath: '/usr/local/bin/codex',
+      authType: 'chatgpt'
+    })
+    expect(changed).toHaveBeenCalledTimes(2)
   })
 
   it('injects persisted memories, custom dictionary, and auto terms into realtime prompt and hot-syncs live updates', async () => {
@@ -190,7 +228,7 @@ describe('VoiceConciergeService', () => {
     const home = mkdtempSync(path.join(tmpdir(), 'antumi-vc-volc-'))
     try {
       const daemon = createFakeDaemon()
-      const credentials = new CredentialStore(home)
+      const credentials = new CredentialStore(path.join(home, 'credentials.json'))
       const service = new VoiceConciergeService({
         home,
         sessions: daemon.host,

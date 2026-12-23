@@ -10,6 +10,7 @@ import {
   useVoiceConcierge,
   type VoiceConciergeTtsAudioChunk
 } from './voice-concierge-store'
+import { createVoiceShortcutController } from './voice-shortcut-hold'
 
 // Main-window WebRTC audio host for the global voice concierge.
 // Keeps the microphone stream, RTCPeerConnection, echo-cancelled remote audio playback, and
@@ -263,8 +264,10 @@ export async function startVoiceConcierge(options?: { mode?: VoiceConciergeMode;
       return false
     }
 
+    const keepHold = pttHoldActive
     teardownWebRtc()
-    startPendingTalk = Boolean(options?.talkImmediately && mode === 'push-to-talk')
+    pttHoldActive = keepHold
+    startPendingTalk = Boolean(options?.talkImmediately && mode === 'push-to-talk' && !keepHold)
 
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
@@ -387,48 +390,55 @@ export async function setVoiceConciergeMode(mode: VoiceConciergeMode): Promise<v
   }
 }
 
-// Press-and-hold PTT helpers for UI buttons (e.g. pet / status bar).
+// Press-and-hold PTT helpers for UI buttons and global hold-to-talk shortcut.
 export function beginPushToTalkHold(): void {
   const state = useVoiceConcierge.getState().state
-  if (state.status !== 'active') {
-    pttHoldActive = true
-    void startVoiceConcierge({ mode: 'push-to-talk', talkImmediately: true })
+  pttHoldActive = true
+  startPendingTalk = false
+  clearPttTimer()
+  if (state.status === 'off' || state.status === 'error') {
+    void startVoiceConcierge({ mode: 'push-to-talk', talkImmediately: true }).then((ok) => {
+      if (ok && !pttHoldActive && useVoiceConcierge.getState().state.mode === 'push-to-talk') {
+        void setVoiceConciergeMuted(true)
+      }
+    })
     return
   }
-  pttHoldActive = true
-  void setVoiceConciergeMuted(false)
+  if (state.status === 'active' && state.muted) {
+    void setVoiceConciergeMuted(false)
+  } else if (state.status === 'active') {
+    setLocalTrackEnabled(true)
+  }
 }
 
 export function endPushToTalkHold(): void {
   if (!pttHoldActive) return
   pttHoldActive = false
-  if (useVoiceConcierge.getState().state.mode === 'push-to-talk') {
+  const state = useVoiceConcierge.getState().state
+  if ((state.status === 'active' || state.status === 'starting') && state.mode === 'push-to-talk') {
     void setVoiceConciergeMuted(true)
   }
 }
 
-async function handleGlobalShortcut(): Promise<void> {
-  const state = useVoiceConcierge.getState().state
-  const mode = usePreferences.getState().voiceConciergeMode
-  if (state.status === 'off' || state.status === 'error') {
-    await startVoiceConcierge({ mode, talkImmediately: true })
-    return
+const shortcutController = createVoiceShortcutController({
+  getMode: () => usePreferences.getState().voiceConciergeMode,
+  onHoldStart: () => {
+    beginPushToTalkHold()
+  },
+  onHoldEnd: () => {
+    endPushToTalkHold()
+  },
+  onContinuousToggle: () => {
+    const state = useVoiceConcierge.getState().state
+    if (state.status === 'off' || state.status === 'error') {
+      void startVoiceConcierge({ mode: 'continuous', talkImmediately: true })
+      return
+    }
+    if (state.status === 'active') {
+      void setVoiceConciergeMuted(!state.muted)
+    }
   }
-  if (state.status !== 'active') return
-  if (mode === 'continuous') {
-    await setVoiceConciergeMuted(!state.muted)
-    return
-  }
-  // Push-to-talk mode over global shortcut: press once to talk (auto-mutes after user finishes
-  // speaking), or press again to mute immediately.
-  if (state.muted) {
-    startPendingTalk = true
-    await setVoiceConciergeMuted(false)
-  } else {
-    startPendingTalk = false
-    await setVoiceConciergeMuted(true)
-  }
-}
+})
 
 async function syncGlobalShortcut(accelerator: string): Promise<void> {
   const trimmed = accelerator.trim()
@@ -501,7 +511,7 @@ export function startVoiceConciergeHost(): () => void {
   })
 
   const unsubShortcut = onVoiceShortcutTriggered(() => {
-    void handleGlobalShortcut()
+    shortcutController.trigger()
   })
 
   let lastShortcut = usePreferences.getState().voiceConciergeShortcut
@@ -521,6 +531,7 @@ export function startVoiceConciergeHost(): () => void {
     unsubState()
     unsubShortcut()
     unsubPrefs()
+    shortcutController.cancel()
     teardownWebRtc()
     stopPreviewAudio()
     void setVoiceGlobalShortcut(null)

@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
-import { openConversationTarget, selectTask } from '../core-store'
+import { useState } from 'react'
+import { openConversationTarget, selectTask, setSettingsOpen } from '../core-store'
 import { t, useLocale } from '../i18n'
-import { setPreference, usePreferences } from '../preferences'
+import { usePreferences } from '../preferences'
 import {
   beginPushToTalkHold,
   endPushToTalkHold,
@@ -10,9 +10,8 @@ import {
   toggleVoiceConciergeMute
 } from '../voice-concierge-audio'
 import { useVoiceConcierge } from '../voice-concierge-store'
-import { CheckIcon, MicIcon, MicOffIcon } from './icons'
+import { CheckIcon, GearIcon, MicIcon, MicOffIcon } from './icons'
 import { Popover } from './Popover'
-import { VoiceConciergeProfileDialog } from './VoiceConciergeProfileDialog'
 import './voice-concierge.css'
 
 export function VoiceConciergeButton() {
@@ -20,17 +19,9 @@ export function VoiceConciergeButton() {
   const supported = useVoiceConcierge((s) => s.supported)
   const state = useVoiceConcierge((s) => s.state)
   const shortcutRegistered = useVoiceConcierge((s) => s.shortcutRegistered)
-  const shortcutError = useVoiceConcierge((s) => s.shortcutError)
   const prefMode = usePreferences((s) => s.voiceConciergeMode)
-  const prefShortcut = usePreferences((s) => s.voiceConciergeShortcut)
 
   const [open, setOpen] = useState(false)
-  const [profileOpen, setProfileOpen] = useState(false)
-  const [shortcutDraft, setShortcutDraft] = useState(prefShortcut)
-
-  useEffect(() => {
-    setShortcutDraft(prefShortcut)
-  }, [prefShortcut])
 
   if (!supported) return null
 
@@ -42,7 +33,7 @@ export function VoiceConciergeButton() {
   const statusText = starting
     ? t('VoiceConcierge.starting')
     : !active
-      ? t('VoiceConcierge.label')
+      ? (!state.available ? t('VoiceConcierge.statusUnavailable') : t('VoiceConcierge.label'))
       : state.muted
         ? t('VoiceConcierge.standby')
         : state.activity === 'speaking'
@@ -55,6 +46,11 @@ export function VoiceConciergeButton() {
     if (target.kind === 'task') selectTask(target.id)
     else openConversationTarget(target.id)
     setOpen(false)
+  }
+
+  const openVoiceSettings = () => {
+    setOpen(false)
+    setSettingsOpen(true, 'voice-concierge')
   }
 
   const tooltipText = starting
@@ -99,144 +95,109 @@ export function VoiceConciergeButton() {
           onClose={() => setOpen(false)}
         >
           <div className="voice-concierge-popover">
-          <div className="voice-concierge-header">
-            <span className="voice-concierge-title">
-              {active && state.muted ? <MicOffIcon /> : <MicIcon />}
-              <span>{t('VoiceConcierge.label')}</span>
-            </span>
-            <span className="voice-concierge-status-tag">{statusText}</span>
-          </div>
+            <div className="voice-concierge-header">
+              <span className="voice-concierge-title">
+                {active && state.muted ? <MicOffIcon /> : <MicIcon />}
+                <span>{t('VoiceConcierge.settingsTitle')}</span>
+              </span>
+              <span className="voice-concierge-status-tag">{statusText}</span>
+            </div>
 
-          {(state.error || (!state.available && state.unavailableReason)) && (
-            <p className="voice-concierge-error">{state.error ?? state.unavailableReason}</p>
-          )}
+            {(state.error || (!state.available && state.unavailableReason)) && (
+              <p className="voice-concierge-error">{state.error ?? state.unavailableReason}</p>
+            )}
 
-          <button
-            type="button"
-            className="menu-item"
-            disabled={!state.available && !active && !starting}
-            onClick={() => { void toggleVoiceConcierge() }}
-          >
-            <span>{active || starting ? t('VoiceConcierge.stop') : t('VoiceConcierge.start')}</span>
-          </button>
-
-          {active && (
             <button
               type="button"
               className="menu-item"
-              onClick={() => { void toggleVoiceConciergeMute() }}
+              disabled={!state.available && !active && !starting}
+              onClick={() => { void toggleVoiceConcierge() }}
             >
-              <span>{state.muted ? t('VoiceConcierge.unmute') : t('VoiceConcierge.mute')}</span>
+              <span>{active || starting ? t('VoiceConcierge.stop') : t('VoiceConcierge.start')}</span>
             </button>
-          )}
 
-          <div className="menu-separator" role="separator" />
-
-          {([
-            ['continuous', t('VoiceConcierge.modeContinuous')],
-            ['push-to-talk', t('VoiceConcierge.modePushToTalk')]
-          ] as const).map(([mode, label]) => (
-            <button
-              key={mode}
-              type="button"
-              className="menu-item"
-              onClick={() => { void setVoiceConciergeMode(mode) }}
-            >
-              <span>{label}</span>
-              <span className="menu-check">{activeMode === mode && <CheckIcon />}</span>
-            </button>
-          ))}
-          <p className="voice-concierge-hint">
-            {activeMode === 'continuous'
-              ? t('VoiceConcierge.modeHintContinuous')
-              : t('VoiceConcierge.modeHintPushToTalk')}
-          </p>
-
-          <div className="menu-separator" role="separator" />
-
-          <div className="voice-concierge-shortcut">
-            <span className="voice-concierge-shortcut-label">{t('VoiceConcierge.shortcutTitle')}</span>
-            <div className="voice-concierge-shortcut-row">
-              <input
-                type="text"
-                className="voice-concierge-shortcut-input"
-                value={shortcutDraft}
-                placeholder={t('VoiceConcierge.shortcutPlaceholder')}
-                onChange={(e) => setShortcutDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') setPreference('voiceConciergeShortcut', shortcutDraft.trim())
-                }}
-              />
+            {active && (
               <button
                 type="button"
-                className="voice-concierge-shortcut-btn"
-                onClick={() => setPreference('voiceConciergeShortcut', shortcutDraft.trim())}
+                className="menu-item"
+                onClick={() => { void toggleVoiceConciergeMute() }}
               >
-                {t('VoiceConcierge.shortcutApply')}
+                <span>{state.muted ? t('VoiceConcierge.unmute') : t('VoiceConcierge.mute')}</span>
               </button>
-              {prefShortcut && (
-                <button
-                  type="button"
-                  className="voice-concierge-shortcut-btn"
-                  onClick={() => { setShortcutDraft(''); setPreference('voiceConciergeShortcut', '') }}
-                >
-                  {t('VoiceConcierge.shortcutClear')}
-                </button>
-              )}
-            </div>
-            {shortcutRegistered && (
-              <p className="voice-concierge-hint">{t('VoiceConcierge.shortcutActive', { key: shortcutRegistered })}</p>
             )}
-            {shortcutError && <p className="voice-concierge-error">{shortcutError}</p>}
-          </div>
 
-          <div className="menu-separator" role="separator" />
-          <button
-            type="button"
-            className="menu-item"
-            onClick={() => { setOpen(false); setProfileOpen(true) }}
-          >
-            <span>{t('VoiceConcierge.manageProfile')}</span>
-          </button>
+            <div className="menu-separator" role="separator" />
 
-          {state.transcript && state.transcript.text.trim() && (
-            <>
-              <div className="menu-separator" role="separator" />
-              <div className="voice-concierge-transcript">
-                <strong>
-                  {state.transcript.role === 'user'
-                    ? t('VoiceConcierge.userRole')
-                    : t('VoiceConcierge.assistantRole')}
-                  ：
-                </strong>
-                {state.transcript.text}
-              </div>
-            </>
-          )}
+            {([
+              ['continuous', t('VoiceConcierge.modeContinuous')],
+              ['push-to-talk', t('VoiceConcierge.modePushToTalk')]
+            ] as const).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                className="menu-item"
+                onClick={() => { void setVoiceConciergeMode(mode) }}
+              >
+                <span>{label}</span>
+                <span className="menu-check">{activeMode === mode && <CheckIcon />}</span>
+              </button>
+            ))}
+            <p className="voice-concierge-hint">
+              {activeMode === 'continuous'
+                ? t('VoiceConcierge.modeHintContinuous')
+                : t('VoiceConcierge.modeHintPushToTalk')}
+              {shortcutRegistered ? ` (${shortcutRegistered})` : ''}
+            </p>
 
-          {state.recentActions.length > 0 && (
-            <>
-              <div className="menu-separator" role="separator" />
-              <div className="voice-concierge-actions-list">
-                <span className="voice-concierge-actions-title">{t('VoiceConcierge.recentActions')}</span>
-                {state.recentActions.slice(0, 4).map((action) => (
-                  <button
-                    key={action.id}
-                    type="button"
-                    className="voice-concierge-action-item"
-                    disabled={!action.target}
-                    onClick={() => { if (action.target) openActionTarget(action.target) }}
-                  >
-                    {action.summary}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
+            <div className="menu-separator" role="separator" />
+            <button
+              type="button"
+              className="menu-item"
+              onClick={openVoiceSettings}
+            >
+              <span className="voice-concierge-menu-settings">
+                <GearIcon />
+                <span>{t('VoiceConcierge.openSettings')}</span>
+              </span>
+            </button>
+
+            {state.transcript && state.transcript.text.trim() && (
+              <>
+                <div className="menu-separator" role="separator" />
+                <div className="voice-concierge-transcript">
+                  <strong>
+                    {state.transcript.role === 'user'
+                      ? t('VoiceConcierge.userRole')
+                      : t('VoiceConcierge.assistantRole')}
+                    ：
+                  </strong>
+                  {state.transcript.text}
+                </div>
+              </>
+            )}
+
+            {state.recentActions.length > 0 && (
+              <>
+                <div className="menu-separator" role="separator" />
+                <div className="voice-concierge-actions-list">
+                  <span className="voice-concierge-actions-title">{t('VoiceConcierge.recentActions')}</span>
+                  {state.recentActions.slice(0, 4).map((action) => (
+                    <button
+                      key={action.id}
+                      type="button"
+                      className="voice-concierge-action-item"
+                      disabled={!action.target}
+                      onClick={() => { if (action.target) openActionTarget(action.target) }}
+                    >
+                      {action.summary}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
           </div>
         </Popover>
       )}
-      {profileOpen && <VoiceConciergeProfileDialog onClose={() => setProfileOpen(false)} />}
     </span>
   )
 }

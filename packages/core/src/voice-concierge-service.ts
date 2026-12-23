@@ -13,6 +13,8 @@ import {
   type VoiceConciergeAction,
   type VoiceConciergeActionInput,
   type VoiceConciergeActivity,
+  type VoiceConciergeCodexAuth,
+  type VoiceConciergeCodexStatus,
   type VoiceConciergeDictionaryEntry,
   type VoiceConciergeMemory,
   type VoiceConciergeMode,
@@ -120,6 +122,12 @@ export class VoiceConciergeService {
   private startedAt: number | null = null
   private available = true
   private unavailableReason: string | null = null
+  private codexStatus: VoiceConciergeCodexStatus = {
+    cliInstalled: null,
+    cliVersion: null,
+    cliPath: null,
+    authType: 'none'
+  }
 
   private readonly prevConversations = new Map<string, Conversation>()
   private readonly prevTasks = new Map<string, Task>()
@@ -207,6 +215,8 @@ export class VoiceConciergeService {
     text?: string
     speaker?: string
     resourceId?: string
+    languageCode?: string
+    styleInstruction?: string
     speechRate?: number
     authMode?: VolcengineAuthMode
     appId?: string
@@ -219,6 +229,8 @@ export class VoiceConciergeService {
       text: params.text?.trim() || DEFAULT_PREVIEW_TEXT,
       speaker: params.speaker?.trim() || saved.speaker,
       resourceId: params.resourceId?.trim() || saved.resourceId,
+      languageCode: params.languageCode?.trim() || saved.languageCode,
+      styleInstruction: params.styleInstruction !== undefined ? params.styleInstruction : saved.styleInstruction,
       speechRate: params.speechRate ?? saved.speechRate,
       authMode: params.authMode ?? saved.authMode,
       appId: params.appId !== undefined ? params.appId : saved.appId,
@@ -265,14 +277,20 @@ export class VoiceConciergeService {
   }
 
   async status(): Promise<VoiceConciergeState> {
+    const prev = JSON.stringify([this.available, this.unavailableReason, this.codexStatus])
     await this.refreshAvailability()
-    return this.snapshot()
+    const next = this.snapshot()
+    if (JSON.stringify([this.available, this.unavailableReason, this.codexStatus]) !== prev) {
+      this.emitChanged()
+    }
+    return next
   }
 
   snapshot(): VoiceConciergeState {
     return {
       available: this.available,
       unavailableReason: this.unavailableReason,
+      codex: { ...this.codexStatus },
       status: this.statusValue,
       mode: this.mode,
       muted: this.muted,
@@ -485,12 +503,18 @@ export class VoiceConciergeService {
   private async refreshAvailability(): Promise<void> {
     const env = this.deps.environment.current()
     const codex = env?.checks.find((entry) => entry.tool === 'codex')
-    if (codex && codex.status === 'missing') {
+    const cliInstalled = codex ? codex.status !== 'missing' : null
+    const cliVersion = codex?.version ?? null
+    const cliPath = codex?.path ?? null
+    const auth = await this.readAuth().catch(() => null)
+    const authType: VoiceConciergeCodexAuth = auth ? auth.type : 'none'
+    this.codexStatus = { cliInstalled, cliVersion, cliPath, authType }
+
+    if (cliInstalled === false) {
       this.available = false
       this.unavailableReason = '未检测到 Codex CLI，请先安装并登录 Codex（ChatGPT 账号）'
       return
     }
-    const auth = await this.readAuth().catch(() => null)
     if (!auth) {
       this.available = false
       this.unavailableReason = '请先登录 Codex（ChatGPT 订阅账号）以启用实时语音管家'
@@ -797,6 +821,8 @@ export class VoiceConciergeService {
           text: clean,
           speaker: cfg.speaker,
           resourceId: cfg.resourceId,
+          languageCode: cfg.languageCode,
+          styleInstruction: cfg.styleInstruction,
           speechRate: cfg.speechRate,
           authMode: cfg.authMode,
           appId: cfg.appId,

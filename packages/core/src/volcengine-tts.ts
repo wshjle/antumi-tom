@@ -8,6 +8,7 @@ import {
   DEFAULT_VOLCENGINE_TTS3_HTTP_ENDPOINT,
   DEFAULT_VOLCENGINE_TTS3_MODEL_ID,
   DEFAULT_VOLCENGINE_TTS_ENDPOINT,
+  findVolcengineDialectLabel,
   isVolcengineTts3Resource,
   type VolcengineAuthMode
 } from '@antumi/protocol'
@@ -17,6 +18,8 @@ export type VolcengineTtsRequest = {
   text: string
   speaker?: string
   resourceId?: string
+  languageCode?: string
+  styleInstruction?: string
   speechRate?: number
   authMode: VolcengineAuthMode
   appId?: string
@@ -530,10 +533,34 @@ function formatTts3Error(payload: unknown): string {
   return '请检查 API Key、模型开通状态与 3.0 音色 ID 是否匹配'
 }
 
+function buildTts3VoiceSettings(
+  speechRate: number,
+  languageCode: string,
+  styleInstruction: string,
+  includeFidelityBoost: boolean
+): Record<string, unknown> {
+  const settings: Record<string, unknown> = {
+    speed: speechRateToTts3Speed(speechRate)
+  }
+  if (includeFidelityBoost) settings.fidelity_boost = false
+  const dialectLabel = findVolcengineDialectLabel(languageCode)
+  const cleanInstruction = styleInstruction.trim()
+  if (dialectLabel) {
+    const combined = cleanInstruction ? `用${dialectLabel}说话，${cleanInstruction}` : `用${dialectLabel}自然说话`
+    settings.instructions = [combined]
+    settings.dialect_boost = true
+  } else if (cleanInstruction) {
+    settings.instructions = [cleanInstruction]
+  }
+  return settings
+}
+
 async function synthesizeViaTts3Http(
   url: URL,
   text: string,
   resourceId: string,
+  languageCode: string,
+  styleInstruction: string,
   speechRate: number,
   req: VolcengineTtsRequest
 ): Promise<VolcengineTtsResult> {
@@ -546,15 +573,13 @@ async function synthesizeViaTts3Http(
   const body = JSON.stringify({
     text,
     model_id: resolveTts3ModelId(resourceId),
+    language_code: languageCode || 'auto',
     output_format: {
       format: 'mp3',
       sample_rate: 24000,
       bit_rate: 64000
     },
-    voice_settings: {
-      speed: speechRateToTts3Speed(speechRate),
-      fidelity_boost: false
-    },
+    voice_settings: buildTts3VoiceSettings(speechRate, languageCode, styleInstruction, true),
     enable_subtitle: false
   })
 
@@ -621,6 +646,8 @@ async function synthesizeViaTts3WebSocket(
   url: URL,
   text: string,
   resourceId: string,
+  languageCode: string,
+  styleInstruction: string,
   speechRate: number,
   req: VolcengineTtsRequest
 ): Promise<VolcengineTtsResult> {
@@ -661,14 +688,13 @@ async function synthesizeViaTts3WebSocket(
         event: 'init',
         session_id: sessionId,
         model_id: resolveTts3ModelId(resourceId),
+        language_code: languageCode || 'auto',
         output_format: {
           format: 'mp3',
           sample_rate: 24000,
           bit_rate: 64000
         },
-        voice_settings: {
-          speed: speechRateToTts3Speed(speechRate)
-        },
+        voice_settings: buildTts3VoiceSettings(speechRate, languageCode, styleInstruction, false),
         enable_subtitle: false
       }))
     })
@@ -749,6 +775,8 @@ export async function synthesizeVolcengineTts(req: VolcengineTtsRequest): Promis
 
   const resourceId = req.resourceId?.trim() || DEFAULT_VOLCENGINE_RESOURCE_ID
   const speaker = req.speaker?.trim() || DEFAULT_VOLCENGINE_SPEAKER
+  const languageCode = req.languageCode?.trim() || 'auto'
+  const styleInstruction = req.styleInstruction?.trim() || ''
   const speechRate = Math.max(-50, Math.min(100, Math.round(req.speechRate ?? 0)))
   const rawEndpoint = req.endpoint?.trim() || ''
 
@@ -762,9 +790,9 @@ export async function synthesizeVolcengineTts(req: VolcengineTtsRequest): Promis
   if (wantsTts3Model || isTts3EndpointUrl(preliminaryUrl)) {
     const tts3Url = resolveTts3Endpoint(effectiveRawEndpoint, speaker)
     if (tts3Url.protocol === 'wss:' || tts3Url.protocol === 'ws:') {
-      return synthesizeViaTts3WebSocket(tts3Url, text, resourceId, speechRate, req)
+      return synthesizeViaTts3WebSocket(tts3Url, text, resourceId, languageCode, styleInstruction, speechRate, req)
     }
-    return synthesizeViaTts3Http(tts3Url, text, resourceId, speechRate, req)
+    return synthesizeViaTts3Http(tts3Url, text, resourceId, languageCode, styleInstruction, speechRate, req)
   }
 
   const appId = req.appId?.trim() ?? ''

@@ -294,6 +294,8 @@ export const rpcMethods = {
       text: z.string().trim().min(1).max(300).optional(),
       speaker: z.string().trim().min(1).max(200).optional(),
       resourceId: z.string().trim().min(1).max(128).optional(),
+      languageCode: z.string().trim().min(1).max(64).optional(),
+      styleInstruction: z.string().trim().max(120).optional(),
       speechRate: z.number().int().min(-50).max(100).optional(),
       authMode: VolcengineAuthMode.optional(),
       appId: z.string().trim().max(128).optional(),

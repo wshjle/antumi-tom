@@ -6,6 +6,7 @@ import {
   DEFAULT_VOLCENGINE_TTS3_SPEAKER,
   DEFAULT_VOLCENGINE_TTS3_WS_ENDPOINT,
   DEFAULT_VOLCENGINE_TTS_ENDPOINT,
+  VOLCENGINE_LANGUAGE_PRESETS,
   VOLCENGINE_RESOURCE_PRESETS,
   VOLCENGINE_SPEAKER_PRESETS,
   VoiceConciergeTtsEngine,
@@ -38,7 +39,9 @@ export function VoiceConciergeTtsTab({
   onError(message: string | null): void
 }) {
   useLocale((s) => s.locale)
-  const conciergeStatus = useVoiceConcierge((s) => s.state.status)
+  const conciergeState = useVoiceConcierge((s) => s.state)
+  const conciergeStatus = conciergeState.status
+  const codexAvailable = conciergeState.available
 
   const initialResourceId = normalizeResourceId(profile.tts.volcengine.resourceId)
   const [engine, setEngine] = useState<VoiceConciergeTtsEngine>(profile.tts.engine)
@@ -50,9 +53,12 @@ export function VoiceConciergeTtsTab({
     !VOLCENGINE_RESOURCE_PRESETS.some((p) => p.id === initialResourceId)
   )
   const [speaker, setSpeaker] = useState(profile.tts.volcengine.speaker)
+  const [languageCode, setLanguageCode] = useState(profile.tts.volcengine.languageCode)
+  const [styleInstruction, setStyleInstruction] = useState(profile.tts.volcengine.styleInstruction)
   const [speechRate, setSpeechRate] = useState(profile.tts.volcengine.speechRate)
   const [endpoint, setEndpoint] = useState(profile.tts.volcengine.endpoint)
   const [speakerQuery, setSpeakerQuery] = useState('')
+  const [categoryFilter, setCategoryFilter] = useState('all')
   const [codexQuery, setCodexQuery] = useState('')
 
   const [codexVoices, setCodexVoices] = useState<CodexVoiceOption[]>([])
@@ -73,6 +79,8 @@ export function VoiceConciergeTtsTab({
     setResourceId(normalizedRes)
     setCustomResourceOpen(!VOLCENGINE_RESOURCE_PRESETS.some((p) => p.id === normalizedRes))
     setSpeaker(profile.tts.volcengine.speaker)
+    setLanguageCode(profile.tts.volcengine.languageCode)
+    setStyleInstruction(profile.tts.volcengine.styleInstruction)
     setSpeechRate(profile.tts.volcengine.speechRate)
     setEndpoint(profile.tts.volcengine.endpoint)
   }, [profile.tts])
@@ -83,6 +91,7 @@ export function VoiceConciergeTtsTab({
   const switchModelPreset = (nextId: string) => {
     setCustomResourceOpen(false)
     setResourceId(nextId)
+    setCategoryFilter('all')
     setTestResult(null)
     const nextIsTts3 = isVolcengineTts3Resource(nextId)
     const curSeries = speakerSeriesOf(speaker)
@@ -125,13 +134,12 @@ export function VoiceConciergeTtsTab({
   }
 
   useEffect(() => {
-    if (engine === 'codex' && codexVoices.length === 0 && !loadingCodexVoices) {
+    if (engine === 'codex' && codexAvailable && codexVoices.length === 0 && !loadingCodexVoices) {
       void loadCodexVoices()
     }
-  }, [engine])
+  }, [engine, codexAvailable])
 
-  const filteredVolcSpeakers = useMemo(() => {
-    const q = speakerQuery.trim().toLowerCase()
+  const seriesVolcSpeakers = useMemo(() => {
     const activeSeries = isTts3
       ? 'seed-tts-3.0'
       : resourceId === 'seed-tts-2.0'
@@ -139,12 +147,32 @@ export function VoiceConciergeTtsTab({
         : resourceId === 'seed-tts-1.0'
           ? 'seed-tts-1.0'
           : null
-    return VOLCENGINE_SPEAKER_PRESETS.filter((item) => {
-      if (activeSeries && item.series !== activeSeries) return false
+    return activeSeries
+      ? VOLCENGINE_SPEAKER_PRESETS.filter((item) => item.series === activeSeries)
+      : VOLCENGINE_SPEAKER_PRESETS
+  }, [resourceId, isTts3])
+
+  const volcCategories = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const item of seriesVolcSpeakers) {
+      counts.set(item.category, (counts.get(item.category) ?? 0) + 1)
+    }
+    return [...counts.entries()].map(([name, count]) => ({ name, count }))
+  }, [seriesVolcSpeakers])
+
+  const filteredVolcSpeakers = useMemo(() => {
+    const q = speakerQuery.trim().toLowerCase()
+    return seriesVolcSpeakers.filter((item) => {
+      if (categoryFilter !== 'all' && item.category !== categoryFilter) return false
       if (!q) return true
-      return item.name.toLowerCase().includes(q) || item.id.toLowerCase().includes(q) || item.style.toLowerCase().includes(q)
+      return (
+        item.name.toLowerCase().includes(q)
+        || item.id.toLowerCase().includes(q)
+        || item.style.toLowerCase().includes(q)
+        || item.category.toLowerCase().includes(q)
+      )
     })
-  }, [speakerQuery, resourceId, isTts3])
+  }, [seriesVolcSpeakers, categoryFilter, speakerQuery])
 
   const filteredCodexVoices = useMemo(() => {
     const q = codexQuery.trim().toLowerCase()
@@ -170,6 +198,8 @@ export function VoiceConciergeTtsTab({
           ...(clearSecret ? { clearSecret: true } : secretDraft.trim() ? { secret: secretDraft.trim() } : {}),
           resourceId: resourceId.trim() || DEFAULT_VOLCENGINE_TTS3_MODEL_ID,
           speaker: speaker.trim() || fallbackSpeaker,
+          languageCode: languageCode.trim() || 'auto',
+          styleInstruction: styleInstruction.trim(),
           speechRate,
           endpoint: endpoint.trim() || fallbackEndpoint
         }
@@ -239,6 +269,8 @@ export function VoiceConciergeTtsTab({
       const res = await rpc.call('voiceConcierge.previewTts', {
         speaker: targetSpeaker,
         resourceId: resourceId.trim() || DEFAULT_VOLCENGINE_TTS3_MODEL_ID,
+        languageCode: languageCode.trim() || 'auto',
+        styleInstruction: styleInstruction.trim(),
         speechRate,
         authMode: effectiveAuthMode,
         appId: appId.trim(),
@@ -286,6 +318,11 @@ export function VoiceConciergeTtsTab({
 
       {engine === 'codex' ? (
         <div className="voice-concierge-card">
+          {!codexAvailable && (
+            <p className="voice-concierge-error" role="status">
+              {conciergeState.unavailableReason ?? t('VoiceConcierge.codexVoicesUnavailable')}
+            </p>
+          )}
           <div className="voice-concierge-form-row">
             <input
               type="text"
@@ -294,11 +331,18 @@ export function VoiceConciergeTtsTab({
               placeholder={t('VoiceConcierge.searchVoicePlaceholder')}
               onChange={(e) => setCodexQuery(e.target.value)}
             />
-            <button type="button" className="voice-concierge-shortcut-btn" disabled={loadingCodexVoices} onClick={() => void loadCodexVoices()}>
+            <button
+              type="button"
+              className="voice-concierge-shortcut-btn"
+              disabled={!codexAvailable || loadingCodexVoices}
+              onClick={() => void loadCodexVoices()}
+            >
               {loadingCodexVoices ? t('VoiceConcierge.loading') : t('VoiceConcierge.refreshVoices')}
             </button>
           </div>
-          {loadingCodexVoices && codexVoices.length === 0 ? (
+          {!codexAvailable ? (
+            <p className="voice-concierge-empty">{t('VoiceConcierge.codexVoicesUnavailableHint')}</p>
+          ) : loadingCodexVoices && codexVoices.length === 0 ? (
             <p className="voice-concierge-empty">{t('VoiceConcierge.loading')}</p>
           ) : filteredCodexVoices.length === 0 ? (
             <p className="voice-concierge-empty">{t('VoiceConcierge.noVoicesFound')}</p>
@@ -515,7 +559,50 @@ export function VoiceConciergeTtsTab({
           </div>
 
           <div className="voice-concierge-card">
-            <div className="voice-concierge-card-title">{t('VoiceConcierge.volcSpeakerCardTitle')}</div>
+            <div className="voice-concierge-card-title">
+              {t('VoiceConcierge.volcSpeakerCardTitle')} · {filteredVolcSpeakers.length}/{seriesVolcSpeakers.length}
+            </div>
+
+            {isTts3 && (
+              <div className="voice-concierge-form-grid">
+                <label className="voice-concierge-field-group">
+                  <span className="voice-concierge-shortcut-label">{t('VoiceConcierge.volcDialectLabel')}</span>
+                  <select
+                    className="voice-concierge-field"
+                    value={languageCode}
+                    onChange={(e) => setLanguageCode(e.target.value)}
+                  >
+                    <optgroup label={t('VoiceConcierge.volcLangGroupDefault')}>
+                      {VOLCENGINE_LANGUAGE_PRESETS.filter((p) => p.group === 'auto').map((p) => (
+                        <option key={p.code} value={p.code}>{p.label}</option>
+                      ))}
+                    </optgroup>
+                    <optgroup label={t('VoiceConcierge.volcLangGroupDialects')}>
+                      {VOLCENGINE_LANGUAGE_PRESETS.filter((p) => p.group === 'dialect').map((p) => (
+                        <option key={p.code} value={p.code}>{p.label}</option>
+                      ))}
+                    </optgroup>
+                    <optgroup label={t('VoiceConcierge.volcLangGroupForeign')}>
+                      {VOLCENGINE_LANGUAGE_PRESETS.filter((p) => p.group === 'language').map((p) => (
+                        <option key={p.code} value={p.code}>{p.label}</option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </label>
+
+                <label className="voice-concierge-field-group">
+                  <span className="voice-concierge-shortcut-label">{t('VoiceConcierge.volcStyleInstructionLabel')}</span>
+                  <input
+                    type="text"
+                    className="voice-concierge-field"
+                    value={styleInstruction}
+                    placeholder={t('VoiceConcierge.volcStyleInstructionPlaceholder')}
+                    onChange={(e) => setStyleInstruction(e.target.value)}
+                  />
+                </label>
+              </div>
+            )}
+
             <div className="voice-concierge-form-grid">
               <label className="voice-concierge-field-group">
                 <span className="voice-concierge-shortcut-label">{t('VoiceConcierge.volcSpeakerCustom')}</span>
@@ -538,6 +625,32 @@ export function VoiceConciergeTtsTab({
                 />
               </label>
             </div>
+
+            {volcCategories.length > 1 && (
+              <div className="voice-concierge-category-bar" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={categoryFilter === 'all'}
+                  className="voice-concierge-category-pill"
+                  onClick={() => setCategoryFilter('all')}
+                >
+                  {t('VoiceConcierge.allCategories')} ({seriesVolcSpeakers.length})
+                </button>
+                {volcCategories.map((cat) => (
+                  <button
+                    key={cat.name}
+                    type="button"
+                    role="tab"
+                    aria-selected={categoryFilter === cat.name}
+                    className="voice-concierge-category-pill"
+                    onClick={() => setCategoryFilter(cat.name)}
+                  >
+                    {cat.name} ({cat.count})
+                  </button>
+                ))}
+              </div>
+            )}
 
             <div className="voice-concierge-voice-grid">
               {filteredVolcSpeakers.map((preset) => {
