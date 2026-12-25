@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { create } from 'zustand'
 import type { DesktopPetGeometry, PetEdge, PetMode, PetOverlayKind } from '../../../shared/desktop-pet'
 import type { ActionableTarget } from '../attention'
+import { useAllTodos, useTodoOverviewShown } from '../conversation-todos'
 import { useCore } from '../core-store'
 import {
   dragDesktopPet,
@@ -18,7 +19,8 @@ import {
   syncDesktopPet
 } from '../desktop-bridge'
 import { t, useLocale } from '../i18n'
-import { deriveCompanionState, mergeDesktopPetUnseen, resolveEffectiveMiniEdge, selectDesktopPetPendingRequests } from '../pet-companion-state'
+import { deriveCompanionState, mergeDesktopPetUnseen, resolveEffectiveMiniEdge, selectDesktopPetPendingRequests, type CompanionSessionEntry } from '../pet-companion-state'
+import { dismissPetFailures, followPetDismissedFailures, usePetDismissedFailures } from '../pet-dismissed-failures'
 import { PetEventTracker, type PetNoticeEvent } from '../pet-events'
 import { playPetSound } from '../pet-sound'
 import { setPreference, usePreferences } from '../preferences'
@@ -134,6 +136,9 @@ export function DesktopPetWindow() {
   const squadRuns = useCore((s) => s.squadRuns)
   const agentProfiles = useCore((s) => s.agentProfiles)
   const workFailure = useCore((s) => s.workFailure)
+  const todosShown = useTodoOverviewShown()
+  const allTodos = useAllTodos()
+  const dismissedFailures = usePetDismissedFailures((s) => s.dismissed)
 
   const skin = usePetSkin(petStyle, petSize, false)
   const interaction = usePetInteraction(skin.id)
@@ -155,6 +160,7 @@ export function DesktopPetWindow() {
   const trackerRef = useRef<PetEventTracker | null>(null)
   trackerRef.current ??= new PetEventTracker()
   useEffect(() => () => trackerRef.current?.reset(), [])
+  useEffect(() => followPetDismissedFailures(), [])
   const overlayRef = useRef<HTMLDivElement>(null)
   const petRef = useRef<HTMLDivElement>(null)
   const draggingRef = useRef(false)
@@ -168,17 +174,26 @@ export function DesktopPetWindow() {
   const lastOverlayPayload = useRef('')
 
   const snapshot = useMemo(
-    () => ({ tasks, conversations, unseen, squadRuns, agentProfiles, workFailure }),
-    [tasks, conversations, unseen, squadRuns, agentProfiles, workFailure]
+    () => ({ tasks, conversations, unseen, squadRuns, agentProfiles, workFailure, todos: todosShown ? allTodos : undefined }),
+    [tasks, conversations, unseen, squadRuns, agentProfiles, workFailure, todosShown, allTodos]
   )
   const summary = useMemo(
-    () => deriveCompanionState(snapshot, dismissedRequests),
-    [snapshot, dismissedRequests, locale]
+    () => deriveCompanionState(snapshot, dismissedRequests, dismissedFailures),
+    [snapshot, dismissedRequests, dismissedFailures, locale]
   )
   const allPendingSummary = useMemo(
-    () => deriveCompanionState(snapshot),
-    [snapshot, locale]
+    () => deriveCompanionState(snapshot, undefined, dismissedFailures),
+    [snapshot, dismissedFailures, locale]
   )
+
+  // Viewing a failed conversation in the focused main window acknowledges its failure, matching unseen clearing.
+  useEffect(() => {
+    if (viewing.size === 0) return
+    const keys = summary.sessions
+      .filter((entry) => entry.state === 'failed' && viewing.has(entry.conversationId))
+      .flatMap((entry) => entry.failureKeys)
+    if (keys.length > 0) dismissPetFailures(keys)
+  }, [summary.sessions, viewing])
   // Active (non-dismissed) requests drive both the bubble and main-window fallback navigation so dismissed requests never navigate.
   const { backgroundPendingQueue: activePermissionQueue, target: pendingRequestTarget } = useMemo(
     () => selectDesktopPetPendingRequests(summary.pendingQueue, viewing),
@@ -443,11 +458,16 @@ export function DesktopPetWindow() {
     scheduleHoverClose()
   }
 
-  const openTarget = useCallback((target: ActionableTarget) => {
+  const openTarget = useCallback((target: ActionableTarget, entry?: CompanionSessionEntry) => {
+    if (entry?.failureKeys.length) dismissPetFailures(entry.failureKeys)
     setMenuOpen(false)
     setHudMode('closed')
     setNotice(null)
     sendDesktopPetAction({ kind: 'open-target', target })
+  }, [])
+
+  const dismissFailureEntry = useCallback((entry: CompanionSessionEntry) => {
+    dismissPetFailures(entry.failureKeys)
   }, [])
 
   const openMain = useCallback(() => {
@@ -743,6 +763,7 @@ export function DesktopPetWindow() {
               dnd={petDnd}
               miniEdge={miniEdge}
               onOpenTarget={openTarget}
+              onDismissFailure={dismissFailureEntry}
               onOpenPermission={openPendingRequests}
               onOpenMain={openMain}
               onNewConversation={() => newConversation()}

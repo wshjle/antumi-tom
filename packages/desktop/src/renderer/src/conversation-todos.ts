@@ -13,6 +13,24 @@ export function receiveTodos(conversationId: string, groups: readonly TodoGroup[
   useTodoStore.setState({ [conversationId]: groups })
 }
 
+// Replaces cached open lists on (re)connect without clobbering conversations that already received live todos.changed events.
+export function receiveOpenTodos(
+  open: readonly { conversationId: string; groups: readonly TodoGroup[] }[],
+  keepIds: ReadonlySet<string> = new Set()
+): void {
+  const fresh = new Map(open.map((entry) => [entry.conversationId, entry.groups]))
+  useTodoStore.setState((current) => {
+    const next: Record<string, readonly TodoGroup[]> = {}
+    for (const [id, groups] of Object.entries(current)) {
+      next[id] = keepIds.has(id) ? groups : (fresh.get(id) ?? [])
+    }
+    for (const [id, groups] of fresh) {
+      if (!keepIds.has(id)) next[id] = groups
+    }
+    return next
+  }, true)
+}
+
 // Where core keeps to-dos and the user has not turned them off (ChatSettings.userTodos).
 export function useTodosShown(): boolean {
   return useCore((s) => (s.rpc?.features.includes('conversation-todos') ?? false) && s.chatSettings?.userTodos !== false)

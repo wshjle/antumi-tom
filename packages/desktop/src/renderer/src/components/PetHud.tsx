@@ -14,6 +14,7 @@ function sessionStateLabel(entry: CompanionSessionEntry): string {
     case 'tool_running': return entry.toolName ? t('Pet.stateToolRunningNamed', { tool: entry.toolName }) : t('Pet.stateToolRunning')
     case 'thinking': return entry.activityText || t('Pet.stateThinking')
     case 'completed': return entry.unread ? t('Pet.hudUnread') : t('Pet.stateCompleted')
+    case 'todo': return t('Pet.stateTodo', { count: Math.max(1, entry.todoCount) })
     case 'idle': return t('Pet.stateIdle')
   }
 }
@@ -24,6 +25,7 @@ export function PetHud({
   dnd,
   miniEdge,
   onOpenTarget,
+  onDismissFailure,
   onOpenPermission,
   onOpenMain,
   onNewConversation,
@@ -36,7 +38,8 @@ export function PetHud({
   mode: 'in-app' | 'desktop'
   dnd: boolean
   miniEdge: PetEdge | null
-  onOpenTarget(target: ActionableTarget): void
+  onOpenTarget(target: ActionableTarget, entry?: CompanionSessionEntry): void
+  onDismissFailure?(entry: CompanionSessionEntry): void
   onOpenPermission(): void
   onOpenMain(): void
   onNewConversation(): void
@@ -57,6 +60,9 @@ export function PetHud({
             )}
             {summary.waitingCount > 0 && (
               <span className="pet-hud-pill" data-tone="warning">{t('Pet.hudPendingCount', { count: summary.waitingCount })}</span>
+            )}
+            {summary.todoCount > 0 && (
+              <span className="pet-hud-pill" data-tone="todo">{t('Pet.hudTodoCount', { count: summary.todoCount })}</span>
             )}
             {dnd && (
               <span className="pet-hud-pill" data-tone="muted">{t('Pet.stateDnd')}</span>
@@ -127,36 +133,52 @@ export function PetHud({
           summary.sessions.map((entry) => {
             const stateText = sessionStateLabel(entry)
             const kindBadge = entry.isSquad ? (entry.squadName ?? t('Pet.hudTeamBadge')) : entry.isTask ? t('Pet.hudTaskBadge') : null
+            const canDismissFailure = entry.state === 'failed' && entry.failureKeys.length > 0 && Boolean(onDismissFailure)
             return (
-              <button
+              <div
                 key={entry.conversationId}
-                type="button"
                 role="listitem"
                 className="pet-hud-row"
                 data-state={entry.state}
-                onClick={() => onOpenTarget(entry.target)}
               >
-                <span className="pet-hud-agent-ring" data-state={entry.state} aria-hidden="true">
-                  <AgentIcon agent={entry.agent} />
-                </span>
-                <span className="pet-hud-row-body">
-                  <span className="pet-hud-row-top">
-                    <span className="pet-hud-row-title" title={entry.title}>{entry.title}</span>
-                    {kindBadge && <span className="pet-hud-row-kind">{kindBadge}</span>}
+                <button
+                  type="button"
+                  className="pet-hud-row-main"
+                  onClick={() => onOpenTarget(entry.target, entry)}
+                >
+                  <span className="pet-hud-agent-ring" data-state={entry.state} aria-hidden="true">
+                    <AgentIcon agent={entry.agent} />
                   </span>
-                  <span className="pet-hud-row-meta">
-                    <span className="pet-hud-row-agent">{entry.agentName}</span>
-                    <span className="pet-hud-row-sep" aria-hidden="true">/</span>
-                    <span className="pet-hud-row-project" title={entry.projectPath ?? undefined}>
-                      {entry.projectName ?? t('Pet.hudManagedWorkspace')}
+                  <span className="pet-hud-row-body">
+                    <span className="pet-hud-row-top">
+                      <span className="pet-hud-row-title" title={entry.title}>{entry.title}</span>
+                      {kindBadge && <span className="pet-hud-row-kind">{kindBadge}</span>}
+                    </span>
+                    <span className="pet-hud-row-meta">
+                      <span className="pet-hud-row-agent">{entry.agentName}</span>
+                      <span className="pet-hud-row-sep" aria-hidden="true">/</span>
+                      <span className="pet-hud-row-project" title={entry.projectPath ?? undefined}>
+                        {entry.projectName ?? t('Pet.hudManagedWorkspace')}
+                      </span>
                     </span>
                   </span>
-                </span>
-                <span className="pet-hud-row-state" data-state={entry.state} title={entry.activityText ?? stateText}>
-                  <span className="pet-hud-state-dot" aria-hidden="true" />
-                  <span className="pet-hud-row-state-text">{stateText}</span>
-                </span>
-              </button>
+                  <span className="pet-hud-row-state" data-state={entry.state} title={entry.activityText ?? stateText}>
+                    <span className="pet-hud-state-dot" aria-hidden="true" />
+                    <span className="pet-hud-row-state-text">{stateText}</span>
+                  </span>
+                </button>
+                {canDismissFailure && (
+                  <button
+                    type="button"
+                    className="pet-hud-row-dismiss"
+                    aria-label={t('Pet.hudDismissFailure')}
+                    title={t('Pet.hudDismissFailure')}
+                    onClick={() => onDismissFailure?.(entry)}
+                  >
+                    <CloseIcon />
+                  </button>
+                )}
+              </div>
             )
           })
         )}

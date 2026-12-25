@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { PetMode } from '../../../shared/desktop-pet'
 import type { ActionableTarget } from '../attention'
+import { useAllTodos, useTodoOverviewShown } from '../conversation-todos'
 import {
   openConversationDraft,
   openConversationTarget,
@@ -12,7 +13,8 @@ import {
 } from '../core-store'
 import { pickFolder } from '../desktop-bridge'
 import { useLocale } from '../i18n'
-import { computeInAppOverlayBounds, deriveCompanionState, selectDesktopPetPendingRequests } from '../pet-companion-state'
+import { computeInAppOverlayBounds, deriveCompanionState, selectDesktopPetPendingRequests, type CompanionSessionEntry } from '../pet-companion-state'
+import { dismissPetFailures, followPetDismissedFailures, usePetDismissedFailures } from '../pet-dismissed-failures'
 import { PetEventTracker, type PetNoticeEvent } from '../pet-events'
 import type { Spot } from '../pet-path'
 import { playPetSound } from '../pet-sound'
@@ -85,6 +87,9 @@ export function AppPet() {
   const squadRuns = useCore((s) => s.squadRuns)
   const agentProfiles = useCore((s) => s.agentProfiles)
   const workFailure = useCore((s) => s.workFailure)
+  const todosShown = useTodoOverviewShown()
+  const allTodos = useAllTodos()
+  const dismissedFailures = usePetDismissedFailures((s) => s.dismissed)
   const locale = useLocale((s) => s.locale)
   const reduced = useReducedMotion()
 
@@ -117,6 +122,7 @@ export function AppPet() {
   const hoveringOverlay = useRef(false)
 
   useEffect(() => () => trackerRef.current?.reset(), [])
+  useEffect(() => followPetDismissedFailures(), [])
 
   useEffect(() => {
     const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight })
@@ -175,17 +181,25 @@ export function AppPet() {
   )
 
   const snapshot = useMemo(
-    () => ({ tasks, conversations, unseen, squadRuns, agentProfiles, workFailure }),
-    [tasks, conversations, unseen, squadRuns, agentProfiles, workFailure]
+    () => ({ tasks, conversations, unseen, squadRuns, agentProfiles, workFailure, todos: todosShown ? allTodos : undefined }),
+    [tasks, conversations, unseen, squadRuns, agentProfiles, workFailure, todosShown, allTodos]
   )
   const summary = useMemo(
-    () => (activeInApp ? deriveCompanionState(snapshot, dismissedRequests) : null),
-    [activeInApp, snapshot, dismissedRequests, locale]
+    () => (activeInApp ? deriveCompanionState(snapshot, dismissedRequests, dismissedFailures) : null),
+    [activeInApp, snapshot, dismissedRequests, dismissedFailures, locale]
   )
   const allPendingSummary = useMemo(
-    () => (activeInApp ? deriveCompanionState(snapshot) : null),
-    [activeInApp, snapshot, locale]
+    () => (activeInApp ? deriveCompanionState(snapshot, undefined, dismissedFailures) : null),
+    [activeInApp, snapshot, dismissedFailures, locale]
   )
+
+  useEffect(() => {
+    if (!activeInApp || !windowFocused || !summary || visibleIds.size === 0) return
+    const keys = summary.sessions
+      .filter((entry) => entry.state === 'failed' && visibleIds.has(entry.conversationId))
+      .flatMap((entry) => entry.failureKeys)
+    if (keys.length > 0) dismissPetFailures(keys)
+  }, [activeInApp, windowFocused, summary, visibleIds])
 
   // Never duplicate PendingRequests for a conversation the user is already viewing in ChatDock,
   // and never navigate to a request the user explicitly dismissed.
@@ -274,12 +288,17 @@ export function AppPet() {
     }
   }, [menuAt, hudMode])
 
-  const openTarget = useCallback((target: ActionableTarget) => {
+  const openTarget = useCallback((target: ActionableTarget, entry?: CompanionSessionEntry) => {
+    if (entry?.failureKeys.length) dismissPetFailures(entry.failureKeys)
     setMenuAt(null)
     setHudMode('closed')
     setNotice(null)
     if (target.kind === 'task') selectTask(target.id)
     else openConversationTarget(target.id)
+  }, [])
+
+  const dismissFailureEntry = useCallback((entry: CompanionSessionEntry) => {
+    dismissPetFailures(entry.failureKeys)
   }, [])
 
   const openPendingRequests = useCallback(() => {
@@ -444,6 +463,7 @@ export function AppPet() {
               dnd={dnd}
               miniEdge={null}
               onOpenTarget={openTarget}
+              onDismissFailure={dismissFailureEntry}
               onOpenPermission={openPendingRequests}
               onOpenMain={() => openOverview()}
               onNewConversation={() => openConversationDraft()}

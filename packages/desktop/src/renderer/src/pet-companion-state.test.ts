@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AgentProfile, Squad, SquadRun, Task, type Conversation } from '@antumi/protocol'
+import { AgentProfile, Squad, SquadRun, Task, type Conversation, type TodoGroup } from '@antumi/protocol'
 import { companionMood, computeInAppOverlayBounds, deriveCompanionState, resolveEffectiveMiniEdge, selectDesktopPetPendingRequests, type CompanionSnapshot } from './pet-companion-state'
 import { popupKey } from './request-popup'
 
@@ -11,6 +11,10 @@ const snapshot = (conversations: Conversation[], extra: Partial<CompanionSnapsho
   tasks: {}, conversations: Object.fromEntries(conversations.map((c) => [c.id, c])), unseen: {}, ...extra
 })
 const request = { requestId: 'req', kind: 'approval' as const, tool: 'shell', title: 'Run?', decisions: ['allow' as const], open: 1 }
+const todoGroup = (items: { id: string; done?: boolean }[]): TodoGroup => ({
+  id: 'g1', title: 'Follow up', note: null, createdAt: 1, updatedAt: 1,
+  items: items.map((item) => ({ id: item.id, text: item.id, owner: 'user', done: Boolean(item.done), createdAt: 1, doneAt: item.done ? 2 : null }))
+})
 const id = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`
 const squad = Squad.parse({ id: id(1), name: 'Team', leaderId: id(2), archivedAt: null, createdAt: 0, updatedAt: 0, members: [{ id: id(2), name: 'Lead', agent: 'claude', capability: 'readOnly' }, { id: id(4), name: 'Dev', agent: 'claude', capability: 'develop' }] })
 const run = SquadRun.parse({ id: id(3), taskId: 'task', squad, leaderConversationId: id(5), state: 'running', permissionMode: 'ask', allowBypass: false, summary: null, works: [], createdAt: 0, updatedAt: 0 })
@@ -54,11 +58,11 @@ describe('desktop pet pending requests', () => {
 
 describe('companion state', () => {
   it('maps every activity to its compatible mood', () => {
-    expect((['idle', 'thinking', 'tool_running', 'collaborating', 'awaiting_approval', 'awaiting_input', 'completed', 'failed'] as const).map(companionMood)).toEqual(['idle', 'running', 'running', 'running', 'waiting', 'waiting', 'review', 'failed'])
+    expect((['idle', 'thinking', 'tool_running', 'collaborating', 'awaiting_approval', 'awaiting_input', 'completed', 'failed', 'todo'] as const).map(companionMood)).toEqual(['idle', 'running', 'running', 'running', 'waiting', 'waiting', 'review', 'failed', 'idle'])
   })
   it('reports idle, thinking, real tools and completion without fabricating activity', () => {
     expect(deriveCompanionState(snapshot([])).state).toBe('idle')
-    expect(deriveCompanionState(snapshot([chat('a')])).sessions[0]?.state).toBe('idle')
+    expect(deriveCompanionState(snapshot([chat('a')])).sessions).toEqual([])
     const thinking = chat('a', { chat: { turn: 'running', doing: null } })
     expect(deriveCompanionState(snapshot([thinking]))).toMatchObject({ state: 'thinking', activeTool: null, sessions: [{ state: 'thinking', toolName: null, activityText: null }] })
     const tool = chat('a', { chat: { turn: 'running', doing: { tool: 'Bash', title: 'Build project' } } })
@@ -106,10 +110,56 @@ describe('companion state', () => {
       expect(deriveCompanionState(snapshot(conversations, { workFailure }))).toMatchObject({ state: 'idle', failedCount: 0 })
     }
   })
-  it.each(['done', 'abandoned'] as const)('ignores awaitingInput on a %s task', (status) => {
+  it.each(['done', 'abandoned'] as const)('ignores awaitingInput on a %s task and hides it when no to-dos remain', (status) => {
     const task = Task.parse({ id: 't', title: 'Task', details: '', status, repos: [], dependsOn: [], agent: 'claude', awaitingInput: true, conversationId: 'a', createdAt: 1, updatedAt: 1 })
-    expect(deriveCompanionState(snapshot([chat('a', { taskId: 't' })], { tasks: { t: task } }))).toMatchObject({ state: 'idle', waitingCount: 0, sessions: [{ state: 'idle' }] })
-    expect(deriveCompanionState(snapshot([], { tasks: { t: task } }))).toMatchObject({ state: 'idle', waitingCount: 0 })
+    expect(deriveCompanionState(snapshot([chat('a', { taskId: 't' })], { tasks: { t: task } }))).toMatchObject({ state: 'idle', waitingCount: 0, sessions: [] })
+    expect(deriveCompanionState(snapshot([], { tasks: { t: task } }))).toMatchObject({ state: 'idle', waitingCount: 0, sessions: [] })
+  })
+  it('shows conversations with open to-dos, hides idle ones, and lets failures be dismissed per occurrence', () => {
+    const running = chat('run', { chat: { turn: 'running' } })
+    const failed = chat('fail', { sessionId: null, lastExit: { code: 1, at: 10 } })
+    const withTodos = chat('todo', { updatedAt: 50 })
+    const allDoneTodos = chat('done-todo', { updatedAt: 60 })
+    const doneTask = Task.parse({ id: 'td', title: 'Done Task', details: '', status: 'done', repos: [], dependsOn: [], agent: 'claude', conversationId: 'done-task-chat', createdAt: 1, updatedAt: 1 })
+    const abandonedTask = Task.parse({ id: 'ta', title: 'Abandoned', details: '', status: 'abandoned', repos: [], dependsOn: [], agent: 'claude', conversationId: 'abandoned-chat', createdAt: 1, updatedAt: 1 })
+    const base = snapshot(
+      [running, failed, withTodos, allDoneTodos, chat('done-task-chat', { taskId: 'td' }), chat('abandoned-chat', { taskId: 'ta' })],
+      {
+        tasks: { td: doneTask, ta: abandonedTask },
+        todos: {
+          todo: [todoGroup([{ id: '1' }, { id: '2', done: true }])],
+          'done-todo': [todoGroup([{ id: '3', done: true }])],
+          'done-task-chat': [todoGroup([{ id: '4' }])],
+          'abandoned-chat': [todoGroup([{ id: '5' }])]
+        }
+      }
+    )
+    const initial = deriveCompanionState(base)
+    expect(initial).toMatchObject({ state: 'failed', mood: 'failed', failedCount: 1, todoCount: 2 })
+    expect(initial.sessions.map((e) => [e.conversationId, e.state])).toEqual([
+      ['fail', 'failed'],
+      ['run', 'thinking'],
+      ['todo', 'todo'],
+      ['done-task-chat', 'todo']
+    ])
+
+    // Dismissing the failure clears the row and restores the pet mood to the active session.
+    const dismissed = new Set(initial.sessions[0]?.failureKeys ?? [])
+    const afterDismiss = deriveCompanionState(base, new Set(), dismissed)
+    expect(afterDismiss).toMatchObject({ state: 'thinking', mood: 'running', failedCount: 0, attention: null })
+    expect(afterDismiss.sessions.map((e) => e.conversationId)).toEqual(['run', 'todo', 'done-task-chat'])
+
+    // A later crash on the same conversation gets a fresh key and reappears.
+    const crashedAgain = deriveCompanionState(
+      { ...base, conversations: { ...base.conversations, fail: { ...failed, lastExit: { code: 1, at: 20 } } } },
+      new Set(),
+      dismissed
+    )
+    expect(crashedAgain).toMatchObject({ state: 'failed', failedCount: 1 })
+
+    // Open to-dos alone keep the pet idle while remaining listed in the HUD.
+    const todosOnly = deriveCompanionState(snapshot([withTodos], { todos: { todo: [todoGroup([{ id: '1' }, { id: '2' }])] } }))
+    expect(todosOnly).toMatchObject({ state: 'idle', mood: 'idle', todoCount: 2, sessions: [{ conversationId: 'todo', state: 'todo', todoCount: 2 }] })
   })
   it('recognizes multiple agents, delegation and a running squad including an idle leader', () => {
     const running = chat('a', { chat: { turn: 'running' } })
@@ -117,20 +167,21 @@ describe('companion state', () => {
     expect(deriveCompanionState(snapshot([chat('delegate', { chat: { turn: 'idle' }, delegation: { open: 1, awaiting: 0, writing: false } })]))).toMatchObject({ state: 'collaborating', activeCount: 1, collaboratingCount: 1, sessions: [{ state: 'collaborating' }] })
     expect(deriveCompanionState(snapshot([chat(id(5))], { squadRuns: { [run.id]: run } }))).toMatchObject({ state: 'collaborating', activeCount: 1, sessions: [{ isSquad: true, squadName: 'Team', state: 'collaborating' }] })
   })
-  it('sorts by priority then newest activity and includes at most four recent idle parents', () => {
+  it('sorts by priority then newest activity and never includes idle conversations', () => {
     const result = deriveCompanionState(snapshot([
       chat('idle', { updatedAt: 99 }), chat('done', { updatedAt: 90 }), chat('run', { chat: { turn: 'running' } }),
       chat('fail', { sessionId: null, lastExit: { code: 1, at: 2 } }),
       chat('old-question', { chat: { turn: 'awaiting' } }), chat('new-question', { chat: { turn: 'awaiting' }, updatedAt: 5 }),
+      chat('with-todo', { updatedAt: 80 }),
       chat('child', { parentConversationId: 'parent' }), chat('archived', { archivedAt: 1, chat: { turn: 'running' } }),
       chat('helper', { helperOf: 'parent', chat: { turn: 'running' } })
-    ], { unseen: { done: true } }))
-    expect(result.sessions.map((e) => e.conversationId)).toEqual(['new-question', 'old-question', 'fail', 'run', 'done', 'idle'])
-    expect(deriveCompanionState(snapshot(Array.from({ length: 10 }, (_, i) => chat(String(i), { updatedAt: i })))).sessions.map((e) => e.conversationId)).toEqual(['9', '8', '7', '6'])
+    ], { unseen: { done: true }, todos: { 'with-todo': [todoGroup([{ id: 't1' }])] } }))
+    expect(result.sessions.map((e) => e.conversationId)).toEqual(['new-question', 'old-question', 'fail', 'run', 'done', 'with-todo'])
+    expect(deriveCompanionState(snapshot(Array.from({ length: 10 }, (_, i) => chat(String(i), { updatedAt: i })))).sessions).toEqual([])
   })
   it('uses the saved profile name and project from real Core data', () => {
     const profile = AgentProfile.parse({ id: id(9), name: 'Architect', agent: 'claude', capability: 'readOnly', archivedAt: null, createdAt: 1, updatedAt: 1 })
-    const result = deriveCompanionState(snapshot([chat('a', { profile, projectPaths: ['D:/project'] })]))
+    const result = deriveCompanionState(snapshot([chat('a', { profile, projectPaths: ['D:/project'], chat: { turn: 'running' } })]))
     expect(result.sessions[0]).toMatchObject({ agentName: 'Architect', profileId: profile.id, projectPath: 'D:/project', projectName: 'project' })
   })
   it('ignores non-zero exits and workFailure on done/abandoned tasks and exited stale questions', () => {
@@ -139,11 +190,11 @@ describe('companion state', () => {
       const exited = chat('a', { taskId: 't', sessionId: null, lastExit: { code: 137, at: 5 } })
       const workFailure = { id: 'wf', conversationId: 'a', kind: 'turn' as const }
       expect(deriveCompanionState(snapshot([exited], { tasks: { t: task }, unseen: { a: true }, workFailure }))).toMatchObject({
-        state: 'idle', failedCount: 0, unreadCount: 0
+        state: 'idle', failedCount: 0, unreadCount: 0, sessions: []
       })
     }
     const staleQuestion = chat('q', { sessionId: null, chat: { turn: 'idle', request: { ...request, kind: 'question', async: true } } })
-    expect(deriveCompanionState(snapshot([staleQuestion]))).toMatchObject({ state: 'idle', waitingCount: 0, sessions: [{ state: 'idle', pendingCount: 0 }] })
+    expect(deriveCompanionState(snapshot([staleQuestion]))).toMatchObject({ state: 'idle', waitingCount: 0, sessions: [] })
   })
   it('excludes discussions, channels, routines, subagent crashes and redundant squad member rows', () => {
     const subagentCrash = chat('sub', { parentConversationId: 'parent', sessionId: null, lastExit: { code: 1, at: 3 } })

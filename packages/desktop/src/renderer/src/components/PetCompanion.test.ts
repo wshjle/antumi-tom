@@ -23,6 +23,7 @@ const baseSummary = (patch: Partial<CompanionSummary> = {}): CompanionSummary =>
   failedCount: 0,
   unreadCount: 0,
   collaboratingCount: 0,
+  todoCount: 0,
   activeTool: null,
   sessions: [],
   pendingQueue: [],
@@ -99,6 +100,8 @@ describe('PetHud', () => {
           activityText: '运行测试命令',
           toolName: 'Bash',
           pendingCount: 1,
+          todoCount: 0,
+          failureKeys: [],
           updatedAt: 100,
           unread: false
         }
@@ -132,6 +135,78 @@ describe('PetHud', () => {
     expect(html).toContain('核心团队')
     expect(html).toContain('1 项请求等待处理')
     expect(html).toContain('打开主窗口')
+    expect(html).not.toContain('清除失败状态')
+  })
+
+  it('renders dismiss control on failed rows and todo badges on todo rows', () => {
+    const summary = baseSummary({
+      state: 'failed',
+      mood: 'failed',
+      failedCount: 1,
+      todoCount: 2,
+      sessions: [
+        {
+          conversationId: 'c-fail',
+          title: '修复崩溃',
+          target: { kind: 'conversation', id: 'c-fail' },
+          agent: 'codex',
+          agentName: 'Codex',
+          profileId: null,
+          projectPath: '/repo/antumi',
+          projectName: 'antumi',
+          isTask: false,
+          isSquad: false,
+          squadName: null,
+          state: 'failed',
+          activityText: null,
+          toolName: null,
+          pendingCount: 0,
+          todoCount: 0,
+          failureKeys: ['crash:c-fail:10:1'],
+          updatedAt: 200,
+          unread: false
+        },
+        {
+          conversationId: 'c-todo',
+          title: '发布前检查',
+          target: { kind: 'conversation', id: 'c-todo' },
+          agent: 'claude',
+          agentName: 'Claude',
+          profileId: null,
+          projectPath: '/repo/antumi',
+          projectName: 'antumi',
+          isTask: false,
+          isSquad: false,
+          squadName: null,
+          state: 'todo',
+          activityText: null,
+          toolName: null,
+          pendingCount: 0,
+          todoCount: 2,
+          failureKeys: [],
+          updatedAt: 150,
+          unread: false
+        }
+      ]
+    })
+    const html = renderToStaticMarkup(createElement(PetHud, {
+      summary,
+      mode: 'desktop',
+      dnd: false,
+      miniEdge: null,
+      onOpenTarget: () => {},
+      onDismissFailure: () => {},
+      onOpenPermission: () => {},
+      onOpenMain: () => {},
+      onNewConversation: () => {},
+      onToggleDnd: () => {},
+      onToggleMini: () => {},
+      onOpenSettings: () => {},
+      onClose: () => {}
+    }))
+    expect(html).toContain('清除失败状态')
+    expect(html).toContain('2 待办')
+    expect(html).toContain('2 项待办')
   })
 
   it('renders localized empty state in English', () => {
