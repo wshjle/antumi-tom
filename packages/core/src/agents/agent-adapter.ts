@@ -289,6 +289,8 @@ export interface AgentAdapter {
     firstFrameNoticeMs?: number
     // A failed or stalled turn can be sent again from a fresh process.
     retryByRestart?: boolean
+    // Check the last stage for a connection failure before resuming, even after a failed restart.
+    reconnectOnFailure?: boolean
     // The message that goes with a denial reaches it only as a message of its own.
     denialAsMessage?: boolean
   }

@@ -127,7 +127,7 @@ export type TaskChatLaunch = TaskLaunchOptions & {
 // What a stage's start takes beyond the agent: see TaskChatLaunch; moved says the agent works
 // somewhere else than its last stage did.
 // brief: a file written for the first stage to read before anything else, sent as a handoff is.
-type StageLaunch = { byUser?: boolean; beforeStart?: () => void; providerSwitch?: boolean; skipProjectSetup?: boolean; ref?: string; fresh?: boolean; moved?: boolean; rerouted?: boolean; planOnly?: boolean; backend?: string | null; account?: string | null; readable?: readonly string[]; fork?: ForkPoint; opening?: TaskChatLaunch['opening']; deferOpening?: boolean; brief?: string; references?: ChatReference[]; images?: readonly ChatImage[]; profile?: AgentProfile }
+type StageLaunch = { byUser?: boolean; beforeStart?: () => void; providerSwitch?: boolean; skipProjectSetup?: boolean; ref?: string; fresh?: boolean; reconnect?: ConversationStage; moved?: boolean; rerouted?: boolean; planOnly?: boolean; backend?: string | null; account?: string | null; readable?: readonly string[]; fork?: ForkPoint; opening?: TaskChatLaunch['opening']; deferOpening?: boolean; brief?: string; references?: ChatReference[]; images?: readonly ChatImage[]; profile?: AgentProfile }
 type GitPreparation = <T>(dirs: readonly string[], run: () => Promise<T>, options: { requireIdle: boolean; exceptConversationId?: string; switchTo?: string }) => Promise<T>
 // The provider session another conversation's stage ran, taken over through the turn `at` names;
 // neither null means a session the agent can fork, else the fork starts afresh.
@@ -1761,13 +1761,17 @@ export class ConversationService {
       this.changed(current)
       if (current.sessionId) throw new Rejection('conversation-running')
       if (launch.fork) return { ...await this.startFork(current, agent, launch.fork), starting: false }
+      if (!launch.reconnect && !handoff && !launch.fresh && !launch.moved && !launch.brief && launch.account === undefined) {
+        const reconnect = this.disconnectedStage(current, agent)
+        if (reconnect) launch = { ...launch, reconnect }
+      }
       try {
         return await this.startStage(current, agent, note, handoff, launch, null)
       } catch (error) {
         // The session it resumed has gone (Cursor keeps one only once a turn got somewhere): it
         // starts afresh from a handoff instead.
         const lost = this.store.latestStage(id, agent)?.providerSessionId
-        if (!(error instanceof Rejection && error.reason === 'chat-session-lost') || !lost || this.store.pendingLaunch(id)) throw error
+        if (launch.reconnect || !(error instanceof Rejection && error.reason === 'chat-session-lost') || !lost || this.store.pendingLaunch(id)) throw error
         return await this.startStage(current, agent, note, handoff, launch, lost)
       }
     } finally {
@@ -1777,6 +1781,17 @@ export class ConversationService {
       if (current) this.changed(current)
       this.capacityReleased?.()
     }
+  }
+
+  // A failed restart leaves no live driver. Task resumes and later retries must still resume
+  // the disconnected session unless the user chose a different account or workspace.
+  private disconnectedStage(current: Conversation, agent: AgentKind): ConversationStage | null {
+    if (!adapterOf(agent).turns?.reconnectOnFailure) return null
+    const previous = this.store.latestStage(current.id, agent)
+    if (!previous?.providerSessionId || (previous.workspacePath && previous.workspacePath !== current.workspacePath)) return null
+    const selected = this.keptAccount(current.id, agent)
+    if (selected && selected !== previous.account) return null
+    return this.chats.disconnected(this.chatStage(current, previous)) ? previous : null
   }
 
   // lost: the provider session that turned out not to be there to resume.
@@ -1803,13 +1818,18 @@ export class ConversationService {
     const accountChoice = launch.account !== undefined
       ? (launch.account && this.accounts?.exists(agent, launch.account) ? launch.account : undefined)
       : this.keptAccount(current.id, agent)
-    const account = route ? null : await this.accounts?.launch(agent, accountChoice) ?? null
+    const account = route ? null : await this.accounts?.launch(agent, launch.reconnect?.account ?? accountChoice) ?? null
     const sameBackend = !previous || prevBackend === nextBackend
     const sameAccount = !previous || !adapter.accountScopedSessions?.(nextBackend) || (previous.account ?? null) === (account?.id ?? null)
     const movedWorkspace = previous?.workspacePath != null && previous.workspacePath !== current.workspacePath
     const resumable = session.nativeResume !== false && !movedWorkspace && !(launch.moved && session.folderBound) && (lost === null || previous?.providerSessionId !== lost) && sameRoute(previous?.route, route) && sameBackend && sameAccount
     const saved = resumable && previous?.providerSessionId && (!session.preassignedId || this.store.hasProviderMessages(id, previous.providerSessionId))
       ? previous.providerSessionId : null
+    // A reconnect must never send a handoff or the previous instruction on another account.
+    const reconnect = launch.reconnect
+    if (reconnect && (!saved || previous?.id !== reconnect.id || saved !== reconnect.providerSessionId || (account?.id ?? null) !== (reconnect.account ?? null))) {
+      throw new Rejection('chat-session-lost', '无法用原账号恢复此会话，消息未发送')
+    }
     const providerSessionId = saved ?? (session.preassignedId ? randomUUID() : null)
     const missingNativeSession = previous !== null && saved === null
     const messages = withoutUnanswered(missingNativeSession ? this.store.messages(id) :
@@ -2745,7 +2765,7 @@ export class ConversationService {
     if (this.preparingOf(conversation)) throw new Rejection('conversation-preparing', 'the issue is still being fetched')
     const writing = this.squadGuard?.(conversation, byUser) ?? null
     if (adapterOf(conversation.agent).turns?.serialized) {
-      return this.serially(id, () => this.sendNow(id, text, imageIds, { queue, steer, writing, beforeSend, deliveryAttempt }, ref, references))
+      return this.serially(id, () => this.sendNow(id, text, imageIds, { queue, steer, writing, beforeSend, deliveryAttempt, byUser }, ref, references))
     }
     return this.sendNow(id, text, imageIds, { queue, steer, writing, beforeSend, deliveryAttempt }, ref, references)
   }
@@ -2765,7 +2785,7 @@ export class ConversationService {
 
   // strict: into the running turn or not at all. writing: the members editing the directories it
   // shares, which the message tells its agent of.
-  private async sendNow(id: string, text: string, imageIds: readonly string[], how: { queue?: boolean; steer?: boolean; strict?: boolean; writing?: string[] | null; beforeSend?: () => void; deliveryAttempt?: string; retry?: { literalSlashPrompt: boolean } }, ref?: string, references?: ChatReference[]): Promise<void> {
+  private async sendNow(id: string, text: string, imageIds: readonly string[], how: { queue?: boolean; steer?: boolean; strict?: boolean; writing?: string[] | null; beforeSend?: () => void; deliveryAttempt?: string; retry?: { literalSlashPrompt: boolean }; byUser?: boolean }, ref?: string, references?: ChatReference[]): Promise<void> {
     this.gitSending.set(id, (this.gitSending.get(id) ?? 0) + 1)
     try {
       await this.gitGuard?.(this.get(id).projectPaths)
@@ -2778,6 +2798,10 @@ export class ConversationService {
       const message = how.writing?.length ? delegationWritingMessage(how.writing, switched) : switched
       const images = await this.chatImages(imageIds)
       const placed = how.retry && message === text ? references : chatReferencesFor(text, message, references)
+      if (!how.strict && this.chats.needsReconnect(id)) {
+        how.beforeSend?.()
+        await this.reconnect(id, how.byUser)
+      }
       // A message written to an agent being stopped would fail its turn when the process goes.
       const sessionId = this.store.get(id)?.sessionId
       how.beforeSend?.()
@@ -2787,6 +2811,16 @@ export class ConversationService {
       else await this.chats.send(id, message, images, how.queue, how.steer, ref, placed, how.deliveryAttempt, literal)
       if (note) this.store.setSwitchedBranches(id, {})
     } finally { const pending = (this.gitSending.get(id) ?? 1) - 1; if (pending) this.gitSending.set(id, pending); else this.gitSending.delete(id) }
+  }
+
+  private async reconnect(id: string, byUser = false): Promise<void> {
+    const current = this.writable(id)
+    const stage = this.store.activeStage(id)
+    if (!stage?.sessionId || stage.sessionId !== current.sessionId || this.stopping.has(stage.sessionId) || this.launching.has(id) || this.configurationChanges.has(id)) {
+      throw new Rejection('chat-busy', '智能体正在启动或停止，请稍后再发送')
+    }
+    await this.stop(id)
+    await this.start(id, stage.agent, '', false, { byUser, reconnect: stage, planOnly: stage.planOnly })
   }
 
   private async serially<T>(id: string, action: () => Promise<T>): Promise<T> {
@@ -2985,9 +3019,15 @@ export class ConversationService {
   }
 
   async sendQueued(id: string, ref?: string, now = false): Promise<void> {
+    if (adapterOf(this.get(id).agent).turns?.reconnectOnFailure) return this.serially(id, () => this.sendQueuedNow(id, ref, now))
+    await this.sendQueuedNow(id, ref, now)
+  }
+
+  private async sendQueuedNow(id: string, ref?: string, now = false): Promise<void> {
     this.gitSending.set(id, (this.gitSending.get(id) ?? 0) + 1)
     try {
       await this.gitGuard?.(this.get(id).projectPaths)
+      if (this.chats.needsReconnect(id)) await this.reconnect(id, true)
       await this.chats.sendQueued(id, ref, now)
     } finally { const pending = (this.gitSending.get(id) ?? 1) - 1; if (pending) this.gitSending.set(id, pending); else this.gitSending.delete(id) }
   }
@@ -3304,7 +3344,7 @@ export class ConversationService {
       const active = this.get(id)
       if (active.sessionId) await this.agentStops.get(active.sessionId)
       const ready = this.get(id)
-      if (ready.sessionId && !this.chats.idle(id)) throw new Rejection('chat-busy', `${agent} is already working on another turn`)
+      if (ready.sessionId && !this.chats.idle(id) && !this.chats.needsReconnect(id)) throw new Rejection('chat-busy', `${agent} is already working on another turn`)
       if (ready.sessionId) await this.stop(id)
       if (task) await task.resume()
       else await this.start(id, agent, '', false, { planOnly: ready.planOnly })

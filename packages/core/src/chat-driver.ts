@@ -158,6 +158,8 @@ export interface ChatDriver {
   permanentFailure?(): boolean
   // It could not start because the provider session it was to resume is gone.
   sessionLost?(): boolean
+  // The last prompt failed on a broken connection. Resume in a new process before the next send.
+  needsReconnect?(): boolean
   // What went wrong in words the user can act on, read off the agent's error output where this
   // agent knows the failure; null leaves the output's last lines to say it.
   explainFailure?(stderr: string): string | null

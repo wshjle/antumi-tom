@@ -390,6 +390,20 @@ export class ChatHost {
     return live !== undefined && this.isIdle(live)
   }
 
+  // A connection failure holds the queue. Those entries can move to the replacement process.
+  needsReconnect(conversationId: string): boolean {
+    const live = this.liveOf(conversationId)
+    if (!live?.driver.needsReconnect?.()) return false
+    if (!live.attached || !live.driver.ready() || live.driver.activity() !== 'idle' || this.queued(live).some((entry) => !entry.held)) {
+      throw new Rejection('chat-busy', '请等当前操作结束后再重新连接')
+    }
+    return true
+  }
+
+  disconnected(stage: ChatStage): boolean {
+    return this.driverOf(stage).needsReconnect?.() === true
+  }
+
   // Whether the agent's turn is over and nothing waits on the user, though a command or subagent it
   // left running in the background may go on. An agent that does not name its turn keeps nothing
   // running between turns, so for it this is idle.
@@ -473,9 +487,10 @@ export class ChatHost {
   restoreQueue(conversationId: string, previous: ChatStage): void {
     const source = ChatLog.of(this.sessionsRoot, previous.conversationId, previous.stageId)
     const records = source.read().records
-    // A stage that lost its session, or whose agent crashed, leaves its queue unsent; held, it waits for the user.
-    if (!records.some((record) => record.dir === 'note' && record.id?.startsWith('send-failed:') || record.dir === 'exit' && record.code !== 0)) return
+    // A disconnected agent can exit cleanly when stopped for a reconnect.
+    const crashed = records.some((record) => record.dir === 'note' && record.id?.startsWith('send-failed:') || record.dir === 'exit' && record.code !== 0)
     const live = this.running(conversationId)
+    if (!crashed && !(live.agent === previous.agent && adapterOf(live.agent).turns?.reconnectOnFailure && this.disconnected(previous))) return
     const state = this.items(previous).find((item) => item.kind === 'state')
     for (const entry of state?.queue ?? []) {
       if (!canRestoreChatQueueEntry(records, entry.ref)) continue

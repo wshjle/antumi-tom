@@ -894,12 +894,11 @@ describe('ConversationService', () => {
     expect(daemon.writes.filter(({ frame }) => JSON.stringify(frame).includes('retry lost receipt'))).toHaveLength(1)
   })
 
-  it('dispatches one retry of a submitted turn across a lost daemon response and restart', async () => {
+  function mockAgy(onPrompt: (sessionId: string, id: unknown) => void, onResume?: (sessionId: string, id: unknown) => void) {
     if (!antigravity.launch) throw new Error('missing Antigravity launch')
     const prepare = vi.spyOn(antigravity.launch, 'prepare').mockResolvedValue({})
     const backend = vi.spyOn(antigravity, 'resolveBackend').mockResolvedValue('agy-cli')
     const request = daemon.request
-    let repliesLost = false
     const promptWrites = () => daemon.writes.filter(({ frame }) => JSON.stringify(frame).includes('"method":"session/prompt"'))
     const spy = vi.spyOn(daemon, 'request').mockImplementation(async (method, params) => {
       const result = await request(method, params)
@@ -912,16 +911,124 @@ describe('ConversationService', () => {
         id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } }, authMethods: [{ id: 'oauth-personal' }] }
       })
       if (id === 'antigravity-auth') daemon.emit(write.sessionId, { id, result: {} })
-      if (id === 'antigravity-session') daemon.emit(write.sessionId, {
+      if (onResume && Reflect.get(frame, 'method') === 'session/resume') onResume(write.sessionId, id)
+      else if (id === 'antigravity-session') daemon.emit(write.sessionId, {
         id, result: { sessionId: 'provider-thread', configOptions: [
           { id: 'mode', name: 'Mode', category: 'mode', currentValue: 'default', options: [{ value: 'default', name: 'Default' }] }
         ] }
       })
-      if (Reflect.get(frame, 'method') === 'session/prompt') {
-        if (repliesLost) throw new Error('daemon lost its reply after forwarding this prompt')
-        daemon.emit(write.sessionId, { id, result: { stopReason: 'end_turn' } })
-      }
+      if (Reflect.get(frame, 'method') === 'session/prompt') onPrompt(write.sessionId, id)
       return result
+    })
+    return { prepare, backend, spy, promptWrites }
+  }
+
+  it.each([
+    ['new message', 'fresh'],
+    ['queued message', 'selected'],
+    ['manual retry', 'original']
+  ])('reconnects agy only on the next %s after a network failure', async (action, expected) => {
+    const { prepare, promptWrites } = mockAgy((sessionId, id) => {
+      if (sessionId !== 'pipe-1') daemon.emit(sessionId, { id, result: { stopReason: 'end_turn' } })
+    })
+    const { id } = await service.create('antigravity', [], false, { permissionMode: 'ask' })
+    await service.send(id, 'original', [], false, false, 'first')
+    await service.send(id, 'waiting', [], true, false, 'second')
+    if (action === 'queued message') await service.send(id, 'selected', [], true, false, 'third')
+    daemon.emit('pipe-1', { method: 'session/update', params: {
+      sessionId: 'provider-thread', update: { sessionUpdate: 'agent_message_chunk', content: {
+        type: 'text', text: '\n⚠ There was a network issue connecting to the server, please try again.\n'
+      } }
+    } })
+    daemon.emit('pipe-1', { id: 'antigravity-prompt-1', result: { stopReason: 'end_turn' } })
+    const items = service.chatPage(id).items
+    expect(items.findLast((item) => item.kind === 'turn')).toMatchObject({ state: 'failed' })
+    const notice = items.find((item) => item.kind === 'notice' && item.action?.userItemId === 'u:first')
+    if (!notice) throw new Error('missing retry notice')
+    expect(notice).toMatchObject({ action: { kind: 'retryTurn' } })
+    expect(promptWrites()).toHaveLength(1)
+    expect(daemon.killed).toEqual([])
+    expect(daemon.spawns).toHaveLength(1)
+
+    // A graceful exit must also carry unsent messages to the replacement process.
+    const exit = daemon.exit
+    vi.spyOn(daemon, 'exit').mockImplementationOnce((sessionId) => exit(sessionId, 0))
+    if (action === 'manual retry') {
+      const retry = () => service.retryTurn(id, notice.stageId, notice.id)
+      prepare.mockRejectedValueOnce(new Rejection('chat-start-failed', 'offline'))
+      await expect(retry()).rejects.toMatchObject({ reason: 'chat-start-failed' })
+      expect(promptWrites()).toHaveLength(1)
+      await Promise.all([retry(), retry()])
+      expect(service.chatItem(id, notice.stageId, notice.id)).toMatchObject({ action: null })
+    } else if (action === 'queued message') await service.sendQueued(id, 'third')
+    else {
+      service = serve()
+      await service.reconcile((await daemon.request('list', {})).sessions)
+      await service.send(id, 'fresh')
+    }
+
+    expect(daemon.killed).toEqual([{ sessionId: 'pipe-1', force: false }])
+    expect(daemon.written('pipe-2')).toContainEqual(expect.objectContaining({
+      method: 'session/resume', params: expect.objectContaining({ sessionId: 'provider-thread' })
+    }))
+    expect(promptWrites()).toMatchObject([
+      { sessionId: 'pipe-1' },
+      { sessionId: 'pipe-2', frame: { params: { prompt: [{ text: expect.stringContaining(expected) }] } } }
+    ])
+    expect(service.chatPage(id).items.findLast((item) => item.kind === 'state')).toMatchObject({
+      queue: [{ ref: 'second', text: 'waiting', held: true }]
+    })
+    await service.send(id, 'healthy')
+    expect(daemon.spawns).toHaveLength(2)
+    expect(promptWrites()).toHaveLength(3)
+  })
+
+  it('preserves an explicitly refused agy steer when the connection fails before it can leave the queue', async () => {
+    mockAgy(() => {})
+    const { id } = await service.create('antigravity', [])
+    await service.send(id, 'first')
+    await service.send(id, 'follow up', [], false, true, 'steer')
+    daemon.emit('pipe-1', { id: 'antigravity-steer-1', error: { code: -32603, message: 'waiting for permission' } })
+    daemon.emit('pipe-1', { id: 'antigravity-prompt-1', error: { code: -32603, message: 'connection reset by peer' } })
+    const exit = daemon.exit
+    vi.spyOn(daemon, 'exit').mockImplementationOnce((sessionId) => exit(sessionId, 0))
+    await service.send(id, 'fresh')
+    expect(service.chatPage(id).items.findLast((item) => item.kind === 'state')).toMatchObject({
+      queue: [{ ref: 'steer', text: 'follow up', held: true }]
+    })
+  })
+
+  it('keeps the original account across failed agy reconnects and never falls back to a handoff', async () => {
+    let active = 'original-account'
+    service.setAccounts({
+      activeOf: () => active, exists: () => true,
+      launch: async (_agent, picked) => ({ id: picked ?? active, env: { GEMINI_HOME: path.join(root, picked ?? active) } })
+    })
+    const { prepare, promptWrites } = mockAgy((sessionId, id) => {
+      daemon.emit(sessionId, { id, error: { code: -32603, message: 'connection reset by peer' } })
+    }, (sessionId, id) => {
+      if (sessionId === 'pipe-2') daemon.emit(sessionId, { id, error: { code: -32603, message: 'conversation not found' } })
+      else daemon.emit(sessionId, { id, result: { sessionId: 'unrelated' } })
+    })
+    const { id } = await service.create('antigravity', [])
+    await service.send(id, 'original')
+    const notice = service.chatPage(id).items.find((item) => item.kind === 'notice' && item.action?.kind === 'retryTurn')
+    if (!notice) throw new Error('missing retry notice')
+    active = 'different-account'
+    prepare.mockRejectedValueOnce(new Rejection('chat-start-failed', 'offline'))
+    await expect(service.send(id, 'new message')).rejects.toMatchObject({ reason: 'chat-start-failed' })
+    await expect(service.retryTurn(id, notice.stageId, notice.id)).rejects.toMatchObject({ reason: 'chat-session-lost' })
+    await expect(service.continue(id)).rejects.toMatchObject({ reason: 'chat-start-failed' })
+    expect(daemon.spawns.map((spawn) => spawn.env.GEMINI_HOME)).toEqual(Array(3).fill(path.join(root, 'original-account')))
+    expect(promptWrites()).toHaveLength(1)
+    expect(service.chatItem(id, notice.stageId, notice.id)).toMatchObject({ action: { kind: 'retryTurn' } })
+  })
+
+  it('dispatches one retry of a submitted turn across a lost daemon response and restart', async () => {
+    let repliesLost = false
+    const { prepare, backend, spy, promptWrites } = mockAgy((sessionId, id) => {
+      if (repliesLost) throw new Error('daemon lost its reply after forwarding this prompt')
+      daemon.emit(sessionId, { id, result: { stopReason: 'end_turn' } })
     })
     try {
       const chat = await service.create('antigravity', [], false, { permissionMode: 'ask' })

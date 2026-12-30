@@ -4,6 +4,7 @@ import path from 'node:path'
 import { antigravityTranscripts } from './antigravity-transcripts'
 import type { ChatCatalog } from '@antumi/protocol'
 import { probeChatCatalog } from '../../chat-catalog'
+import { refreshActiveAgentProxy } from '../../agent-proxy'
 import type { AgentAdapter, AgentLaunch } from '../agent-adapter'
 import { antigravityAccounts, antigravityAccountSignedIn } from './antigravity-account'
 import { AcpDriver } from '../acp/acp-driver'
@@ -110,6 +111,8 @@ export const antigravity: AgentAdapter = {
     prepare: async (_stage, _mcp, launch) => {
       const backend: AntigravityBackend = launch.backend === 'agy-cli' ? 'agy-cli' : 'managed-acp'
       const home = launch.account?.env.GEMINI_HOME
+      // A reconnect can happen inside the proxy cache's refresh interval.
+      if (launch.resume) await refreshActiveAgentProxy(0)
       await syncForAntigravityBackendSwitch(home, backend)
       await ensureOAuthSettings(backend, home)
       if (backend === 'agy-cli') {
@@ -131,7 +134,7 @@ export const antigravity: AgentAdapter = {
       }
     }
   },
-  turns: { serialized: true, stopAfterCancel: { cancelGraceMs: 3000, termGraceMs: 2000 }, retryByRestart: true, denialAsMessage: true },
+  turns: { serialized: true, stopAfterCancel: { cancelGraceMs: 3000, termGraceMs: 2000 }, retryByRestart: true, reconnectOnFailure: true, denialAsMessage: true },
   optionsFromState: true,
   // Both backends list its Flash models as gemini-<version>-flash, the agy CLI adding effort suffixes.
   driverQuick: {

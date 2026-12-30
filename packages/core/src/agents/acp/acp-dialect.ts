@@ -5,6 +5,8 @@ import type { AgentMcpServer } from '../../agent-command'
 
 export const ACP_LITERAL_PROMPT = 'antumi/literalPrompt'
 
+export type AcpProviderError = { summary: string; detail: string; reconnect?: boolean }
+
 export interface AcpTodos {
   readonly method: string
   tool(update: unknown): ChatTodo[] | null
@@ -146,7 +148,9 @@ export interface AcpDialect {
   // once done, or why not.
   readonly rewind?: { method: string; params(sessionId: string, userMessageId: string, files: boolean): Record<string, unknown>; outcome(result: unknown): string | null }
   // A transport error the agent wrote as the end of its reply: the reply without it, and what to say.
-  providerError?(text: string): { rest: string; summary: string; detail: string } | null
+  providerError?(text: string): (AcpProviderError & { rest: string }) | null
+  // An RPC failure that leaves this process unable to take the next prompt.
+  reconnectError?(message: string): { summary: string; detail: string } | null
 }
 
 // The mode a process of a dialect with modeCommand starts in: a fenced stage's own whatever was

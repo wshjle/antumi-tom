@@ -12,7 +12,7 @@ import { referencePathIn } from '../../reference-paths'
 import { startNote } from '../../agent-prompt'
 import { withoutCost } from '../../model-metering'
 import semver from 'semver'
-import { ACP_LITERAL_PROMPT, commandStartMode, type AcpDialect, type AcpSteer, type AcpTodos } from './acp-dialect'
+import { ACP_LITERAL_PROMPT, commandStartMode, type AcpDialect, type AcpProviderError, type AcpSteer, type AcpTodos } from './acp-dialect'
 import { PLAN_RUN, PLAN_SAVED, planContinue } from '../../plan-replies'
 import { AcpConfig, AcpConfigs, valuesOf, type AcpOptionValue } from './acp-schema'
 
@@ -200,7 +200,8 @@ export class AcpDriver implements ChatDriver {
   // The start note went with a prompt: told from the logged prompt, which leaves the note out.
   private noted = false
   private stopping = false
-  private turn: { id: string; ref: string; began: number; text: string; block: string | null; blocks: number; usage?: AccumulatedTokens; interrupted?: boolean; error?: string | null; separateText?: boolean; plan?: boolean } | null = null
+  private reconnect = false
+  private turn: { id: string; ref: string; began: number; text: string; block: string | null; blocks: number; usage?: AccumulatedTokens; interrupted?: boolean; error?: string | null; providerError?: AcpProviderError; takeoverRef?: string; separateText?: boolean; plan?: boolean } | null = null
   private lastTurnState: ChatTurnState | null = null
   private messages: StageMessage[] = []
   private execution: { text: string; images: ChatImage[]; ref: string; references?: ChatReference[] } | null = null
@@ -367,6 +368,7 @@ export class AcpDriver implements ChatDriver {
     if (permanent) this.startPermanent = true
   }
   sessionLost(): boolean { return this.lost }
+  needsReconnect(): boolean { return this.reconnect }
   activeTurnRef(): string | null { return this.turn?.ref ?? null }
 
   activity(): ChatTurnActivity { return this.pending.size || this.antumi.pending || (!this.turn && this.plans.size) ? 'awaiting' : this.turn || this.changing() ? 'running' : 'idle' }
@@ -402,14 +404,16 @@ export class AcpDriver implements ChatDriver {
     const params = (prompt: unknown[]) => ({ sessionId: this.session, [key]: prompt, ...(metadata ? { _meta: metadata } : {}) })
     const wire = rpc(id, method, params([{ type: 'text', text }, ...images.map((image) => ({ type: 'image', mimeType: image.mime, data: Buffer.from(image.read()).toString('base64') }))]))
     this.assertWireSize(wire)
-    return { wire, logged: rpc(id, method, params([{ type: 'text', text }])) }
+    // A rejected takeover goes back to the queue. A successful pipe write is not its receipt.
+    return { wire, logged: rpc(id, method, params([{ type: 'text', text }])), ...(this.steerBy.mode === 'takeover' ? { answered: true } : {}) }
   }
-  queuedToSend() { return this.ready() && !this.turn && !this.changing() ? this.execution ?? this.queue.next() : null }
+  queuedToSend() { return this.ready() && !this.reconnect && !this.turn && !this.changing() ? this.execution ?? this.queue.next() : null }
   takeMessages(): StageMessage[] { const taken = this.messages; this.messages = []; return taken }
 
   supportsImageInput(): boolean { return this.images }
 
   send(text: string, images: readonly ChatImageFile[] = [], references?: readonly ChatReference[], literalSlashPrompt?: boolean): ChatOutgoing {
+    if (this.reconnect) throw new Rejection('chat-busy', `${this.name} 需要重新连接`)
     if (!this.ready()) throw new Rejection('chat-starting', `${this.name} 尚未就绪`)
     if (this.turn) throw new Rejection('chat-busy', `${this.name} 正在处理上一条消息`)
     if (this.changing()) throw new Rejection('chat-option-changing', `请等待 ${this.name} 确认配置变更`)
@@ -697,6 +701,8 @@ export class AcpDriver implements ChatDriver {
         this.queue.sent(ref)
         if (ref === this.execution?.ref) this.execution = null
         this.stopping = false
+        // Older logs may have gone on using the same process after a connection failure.
+        this.reconnect = false
         this.turn = { id: keyOf(frame.id), ref: eventRef, began: at, text: '', block: null, blocks: 0, ...(this.dialect.replyPlan && this.held === 'plan' ? { plan: true } : {}) }
         this.turnCost = this.sessionCost
         this.turnCostReported = false
@@ -752,6 +758,10 @@ export class AcpDriver implements ChatDriver {
     const message = this.steering.get(id)
     if (!message) return
     this.steering.delete(id)
+    if (message.steerBy.mode === 'takeover' && !this.exited) {
+      this.items.rememberDelivery(message.ref, error ? 'undelivered' : 'submitted', at)
+      if (!error && this.turn) this.turn.takeoverRef = message.ref
+    }
     if (error && message.strict) {
       this.items.notice('warning', steerRefusedText(message.text, error), at, { id: `steer-refused:${message.ref}` })
       return
@@ -824,7 +834,11 @@ export class AcpDriver implements ChatDriver {
     if (entry) {
       if (frame.error?.code === METHOD_NOT_FOUND) this.steerBy = null
       if (frame.error) {
-        this.steered(id, frame.error.code === METHOD_NOT_FOUND ? `这个版本的 ${this.name} 不支持插话` : frame.error.message, at)
+        const connection = this.connectionFailure(frame.error)
+        if (connection && entry.steerBy.mode === 'takeover' && this.turn && entry.turnRef === this.turn.ref) {
+          this.turn.providerError = connection
+        }
+        this.steered(id, frame.error.code === METHOD_NOT_FOUND ? `这个版本的 ${this.name} 不支持插话` : connection?.summary ?? frame.error.message, at)
         return
       }
       if (entry.steerBy.mode === 'takeover' && this.turn && entry.turnRef === this.turn.ref) this.recordTakeoverSegment(frame.result)
@@ -868,6 +882,8 @@ export class AcpDriver implements ChatDriver {
       if (['session/set_config_option', 'session/set_mode', 'session/set_model'].includes(request.method)) this.optionErrors.set(id, frame.error.message)
       if (request.method === 'session/prompt') {
         if (this.turn?.id === id) {
+          const connection = this.connectionFailure(frame.error)
+          if (connection) this.turn.providerError = connection
           const next = this.nextTakeover()
           if (next) {
             this.turn.error ??= frame.error.message
@@ -876,12 +892,15 @@ export class AcpDriver implements ChatDriver {
             return
           }
           const detail = errorDetail(frame.error.data)
-          this.finish(this.stopping || this.turn.interrupted ? 'interrupted' : 'failed', detail && this.dialect.promptError ? this.dialect.promptError(detail) : frame.error.message, at, this.turnMetering(null))
+          this.finishPrompt(null, at, detail && this.dialect.promptError ? this.dialect.promptError(detail) : frame.error.message)
         }
       }
       else if (!this.setup || String(frame.id).startsWith(this.id('initial-')) || OPENING.has(request.method)) {
         const detail = errorDetail(frame.error.data)
         const errorText = detail ?? frame.error.message
+        // A DNS "host not found" while resuming says nothing about the saved session.
+        const connection = this.connectionFailure(frame.error)
+        if (connection) { this.failStart(connection.summary); return }
         // When session/resume fails with a loadable error on a valid session ID, fall back once to session/load.
         if (request.method === 'session/resume' && this.canLoad && !this.loadFallback && /session\/load|failed to read session/i.test(errorText)) {
           this.loadFallback = true
@@ -923,6 +942,10 @@ export class AcpDriver implements ChatDriver {
     else if (OPENING.has(request.method)) {
       const opened = Opened.safeParse(frame.result ?? {})
       if (!opened.success) { this.startError = `${this.name} 返回了无效的会话信息`; return }
+      if (this.dialect.reconnectError && RESTORING.has(request.method) && this.options.resume && opened.data.sessionId && opened.data.sessionId !== this.options.resume) {
+        this.failStart(`${this.name} 未能恢复原会话，消息未发送`, true)
+        return
+      }
       // A loaded session goes on under its id; a new or forked one is named in the answer.
       this.session = opened.data.sessionId ?? (RESTORING.has(request.method) ? this.options.resume : null)
       if (request.method === 'session/new') this.sessionCost = 0
@@ -956,18 +979,7 @@ export class AcpDriver implements ChatDriver {
         this.steered(next[0], null, at)
         return
       }
-      // Some CLI releases report provider failures as a text chunk followed by end_turn, after any
-      // reply they already wrote. The raw line is not the answer.
-      const provider = this.peelProviderError(at)
-      const ref = this.turn?.ref ?? null
-      const error = stop === 'refusal' ? `${this.name} 拒绝了请求` : provider?.summary ?? this.turn.error ?? null
-      this.finish(this.stopping || this.turn.interrupted || stop === 'cancelled' ? 'interrupted' : error ? 'failed' : 'completed', error, at, this.turnMetering(frame.result))
-      if (provider && ref) {
-        this.items.notice('warning', provider.detail, at, {
-          id: `${this.id('provider')}:${ref}`,
-          action: { kind: 'retryTurn', userItemId: `u:${ref}` }
-        })
-      }
+      this.finishPrompt(frame.result, at, null, stop)
     } else {
       const parsed = Configs.safeParse(frame.result)
       if (parsed.data?.configOptions) this.catalog(parsed.data, this.modelChange(request))
@@ -1503,8 +1515,34 @@ export class AcpDriver implements ChatDriver {
     this.pending.clear()
   }
 
+  private connectionFailure(error: NonNullable<Frame['error']>): AcpProviderError | null {
+    const match = this.dialect.reconnectError
+    if (!match || error.code === AUTH_REQUIRED) return null
+    const data = ErrorData.safeParse(error.data).data
+    const description = [error.message, typeof error.data === 'string' ? error.data : data?.message, data?.details].filter(Boolean).join('\n')
+    const failure = match(description)
+    return failure && { ...failure, reconnect: true }
+  }
+
+  private finishPrompt(result: unknown, at: number, failure: string | null, stop?: string): void {
+    const turn = this.turn
+    if (!turn) return
+    const interrupted = this.stopping || turn.interrupted || stop === 'cancelled'
+    // Some clients write the transport error as their last text chunk and answer with end_turn.
+    const provider = failure === null ? this.peelProviderError(at) ?? turn.providerError : turn.providerError
+    const error = stop === 'refusal' ? `${this.name} 拒绝了请求` : provider?.summary ?? failure ?? turn.error ?? null
+    this.reconnect = !interrupted && provider?.reconnect === true
+    this.finish(interrupted ? 'interrupted' : error !== null ? 'failed' : 'completed', error, at, this.turnMetering(result))
+    if (provider && !interrupted) {
+      this.items.notice('warning', provider.detail, at, {
+        id: `${this.id('provider')}:${turn.ref}`,
+        action: { kind: 'retryTurn', userItemId: `u:${turn.takeoverRef ?? turn.ref}` }
+      })
+    }
+  }
+
   // Drops a trailing transport error from the reply, so the turn can say what happened.
-  private peelProviderError(at: number): { summary: string; detail: string } | null {
+  private peelProviderError(at: number): AcpProviderError | null {
     const turn = this.turn
     const peel = this.dialect.providerError
     if (!turn || !peel) return null
@@ -1572,7 +1610,8 @@ export class AcpDriver implements ChatDriver {
 
 // What an error says beyond its JSON-RPC title ("Invalid params"): Cursor puts the reason in
 // data.message, omp in data.details.
+const ErrorData = z.looseObject({ message: z.string().optional(), details: z.string().optional() })
 function errorDetail(data: unknown): string | null {
-  const said = z.looseObject({ message: z.string().optional(), details: z.string().optional() }).safeParse(data).data
+  const said = ErrorData.safeParse(data).data
   return said?.message?.trim() || said?.details?.trim() || null
 }

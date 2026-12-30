@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { ARTIFACT_DOCUMENT_TOOL, ARTIFACT_URL_TOOL, CODEX_IMAGE_GENERATION, knownAntumiToolName, type ChatDiff, type ChatTodo } from '@antumi/protocol'
 import { clip } from '../../chat-items'
 import type { AcpDialect, AcpTodos } from '../acp/acp-dialect'
+import { antigravityProviderError, antigravityReconnectError } from './antigravity-errors'
 
 const text = z.string().optional()
 const LooseRecord = z.record(z.string(), z.unknown())
@@ -513,6 +514,8 @@ export const antigravityDialect: AcpDialect = {
   modes: { ask: 'default', acceptEdits: 'auto_edit', bypass: 'yolo' },
   readOnlyMode: 'ask',
   authMethod: 'oauth-personal',
+  providerError: antigravityProviderError,
+  reconnectError: antigravityReconnectError,
   toolName: resolveAntigravityToolName,
   toolInput: normalizeAntigravityInput,
   toolTitle: antigravityToolTitle,
@@ -537,6 +540,8 @@ export const antigravityAgyCliDialect: AcpDialect = {
   steer: { method: 'session/prompt', key: 'prompt', mode: 'takeover', outcome: () => null },
   preferResume: true,
   authMethod: 'oauth-personal',
+  providerError: antigravityProviderError,
+  reconnectError: antigravityReconnectError,
   isSessionLostError: (message) => /conversation not found|invalid session|session.*not found|does not exist|failed to read session/i.test(message),
   toolName: antigravityDialect.toolName,
   toolInput: antigravityDialect.toolInput,

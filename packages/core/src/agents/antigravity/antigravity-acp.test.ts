@@ -9,6 +9,7 @@ import { antigravityAccounts } from './antigravity-account'
 import type { ChatRecord, ChatStageOptions } from '../../chat-driver'
 import { AcpDriver } from '../acp/acp-driver'
 import { parseChatRecord } from '../../chat-log'
+import { AgentProxyService, setActiveAgentProxy } from '../../agent-proxy'
 import { antigravityDialect, antigravityAgyCliDialect, dialectForBackend } from './antigravity-dialect'
 import { antigravity } from './antigravity-adapter'
 import * as antigravityRuntime from './antigravity-runtime'
@@ -66,6 +67,44 @@ function configFor(model: string, levels: string[] | null, mode = 'default', mod
 }
 
 describe('Antigravity ACP', () => {
+  it('keeps a partial reply but holds the queue on a gateway error, including after replay', () => {
+    const { driver, apply, receive, records } = start()
+    apply({ dir: 'out', at: 10, frame: driver.send('work').logged, ref: 'work' })
+    apply({ dir: 'queue', at: 11, ref: 'later', text: 'wait for me' })
+    for (const text of ['Step one done.\n', 'Agent execution error: model unreachable: ', 'Error 502, Message: Bad Gateway']) {
+      receive({ method: 'session/update', params: { sessionId: opened.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } })
+    }
+    receive({ id: 'antigravity-prompt-1', result: { stopReason: 'end_turn', usage: { inputTokens: 12, outputTokens: 7 } } })
+    const replay = new AcpDriver(antigravityDialect, 'stage', { cwd: '/project', extraDirs: [], resume: null })
+    records.forEach((record) => replay.apply(record))
+    for (const current of [driver, replay]) {
+      expect(items(current, 'turn')).toMatchObject([{ state: 'failed', usage: { input: 12, output: 7 } }])
+      expect(items(current, 'assistant')).toMatchObject([{ text: 'Step one done.', streaming: false }])
+      expect(current.takeMessages().at(-1)).toMatchObject({ role: 'assistant', text: 'Step one done.', complete: false })
+      expect(items(current, 'state').at(-1)?.queue).toMatchObject([{ ref: 'later', held: true }])
+      expect(current.queuedToSend()).toBeNull()
+      expect(current.needsReconnect()).toBe(true)
+      expect(() => current.send('new')).toThrow(/重新连接/)
+      expect(items(current, 'notice')).toMatchObject([{ action: { kind: 'retryTurn', userItemId: 'u:work' } }])
+    }
+  })
+
+  it('does not treat a DNS failure while resuming as a lost session', () => {
+    const driver = new AcpDriver(antigravityAgyCliDialect, 'stage', { cwd: '/project', extraDirs: [], resume: 'saved' })
+    for (const result of [initialized, {}]) {
+      const frame = Request.parse(driver.due()[0])
+      driver.apply({ dir: 'out', at: 1, frame })
+      driver.apply({ dir: 'in', at: 2, frame: { id: frame.id, result } })
+    }
+    const resume = Request.parse(driver.due()[0])
+    expect(resume.method).toBe('session/resume')
+    driver.apply({ dir: 'out', at: 3, frame: resume })
+    driver.apply({ dir: 'in', at: 4, frame: { id: resume.id, error: { code: -32603, message: 'Failed to read session: host not found' } } })
+    expect(driver.failure()).toContain('连接失败')
+    expect(driver.sessionLost()).toBe(false)
+    expect(driver.due()).toEqual([])
+  })
+
   it('skips the catalog when signed out and removes only its probe session files when signed in', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'antumi-antigravity-catalog-'))
     const previousHome = process.env.GEMINI_HOME
@@ -550,6 +589,29 @@ describe('agy CLI backend', () => {
 })
 
 
+it('refreshes the system proxy on resume even immediately after a previous lookup', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'antumi-agy-proxy-'))
+  const requireCli = vi.spyOn(backendRuntime, 'requireAgyCli').mockResolvedValue('/fake/agy')
+  let port = 8080
+  const proxy = new AgentProxyService(undefined, {
+    platform: 'win32', env: {}, run: async () => `    ProxyEnable    REG_DWORD    0x1\n    ProxyServer    REG_SZ    127.0.0.1:${port}`
+  })
+  setActiveAgentProxy(proxy)
+  try {
+    await proxy.ensureFresh()
+    expect(proxy.applyToLaunch('antigravity').env.HTTPS_PROXY).toBe('http://127.0.0.1:8080')
+    port = 8081
+    const launch: AgentLaunch = { backend: 'agy-cli', providerSessionId: 'saved', resume: true, handoffPath: null, extraProjects: [], account: { id: 'test', env: { GEMINI_HOME: root } } }
+    await antigravity.launch?.prepare({ sessionsRoot: root, conversationId: 'conversation', stageId: 'stage', planOnly: false }, undefined, launch)
+    expect(proxy.applyToLaunch('antigravity').env.HTTPS_PROXY).toBe('http://127.0.0.1:8081')
+  } finally {
+    setActiveAgentProxy(null)
+    await proxy.close()
+    requireCli.mockRestore()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 it('composes agy command and prepare with a single complete argument list and gates bypass flag on explicit allowBypass', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'antumi-agy-launch-'))
   const requireCli = vi.spyOn(backendRuntime, 'requireAgyCli').mockResolvedValue('/fake/agy')
@@ -655,6 +717,52 @@ describe('Antigravity agy-cli takeover steering', () => {
     const text = (text: string) => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
     return { driver, records, apply, receive, steer, update, text }
   }
+
+  it.each([
+    { message: 'connect ECONNREFUSED' },
+    { message: 'Internal error', data: { message: 'TLS handshake timeout' } },
+    { message: 'Internal error', data: { message: 'RPC failure', details: 'getaddrinfo ENOTFOUND' } }
+  ])('offers a reconnect for prompt RPC connection errors (%j)', (error) => {
+    const { driver, receive } = running()
+    receive({ id: 'antigravity-prompt-1', error: { code: -32603, ...error } })
+    expect(driver.needsReconnect()).toBe(true)
+    expect(items(driver, 'turn')).toMatchObject([{ state: 'failed', error: expect.stringContaining('连接失败') }])
+    expect(items(driver, 'notice')).toMatchObject([{ action: { kind: 'retryTurn', userItemId: 'u:r1' } }])
+  })
+
+  it('waits for the active prompt to finish before reconnecting after a takeover', () => {
+    const { driver, receive, steer } = running()
+    const id = steer('extra')
+    receive({ id: 'antigravity-prompt-1', error: { code: -32603, message: 'connection reset by peer' } })
+    expect(driver.needsReconnect()).toBe(false)
+    expect(driver.activity()).toBe('running')
+    receive({ id, result: { stopReason: 'end_turn' } })
+    expect(driver.needsReconnect()).toBe(true)
+    expect(items(driver, 'notice')).toMatchObject([{ action: { kind: 'retryTurn', userItemId: 'u:extra' } }])
+  })
+
+  it('holds a takeover rejected on a broken connection when the original prompt ends normally', () => {
+    const { driver, receive, steer } = running()
+    const id = steer('extra')
+    receive({ id, error: { code: -32603, message: 'connection reset by peer' } })
+    receive({ id: 'antigravity-prompt-1', result: { stopReason: 'end_turn' } })
+    expect(driver.needsReconnect()).toBe(true)
+    expect(driver.queuedToSend()).toBeNull()
+    expect(items(driver, 'state').at(-1)?.queue).toMatchObject([{ ref: 'extra', held: true }])
+    expect(items(driver, 'turn')).toMatchObject([{ state: 'failed' }])
+  })
+
+  it('does not ask to reconnect on cancellation or an unrelated RPC failure', () => {
+    const { driver, text, receive, apply } = running()
+    text('\n⚠ There was a network issue connecting to the server, please try again.\n')
+    receive({ id: 'antigravity-prompt-1', result: { stopReason: 'cancelled' } })
+    expect(driver.needsReconnect()).toBe(false)
+    apply({ dir: 'out', at: 12, frame: driver.send('try').logged, ref: 'r2' })
+    receive({ id: 'antigravity-prompt-2', error: { code: -32603, message: 'quota exceeded' } })
+    expect(driver.needsReconnect()).toBe(false)
+    expect(items(driver, 'turn').map((turn) => turn.state)).toEqual(['interrupted', 'failed'])
+    expect(items(driver, 'notice')).toEqual([])
+  })
 
   it('replays the real agy 1.5.18 handover without ending the turn or its tools early', async () => {
     const recording = await readFile(new URL('./fixtures/antigravity-agy-steer.jsonl', import.meta.url), 'utf8')
